@@ -10,6 +10,95 @@ import {
     updateDoc
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 
+const ADMIN_PASSWORD_ITERATIONS = 150000;
+
+function bytesToHex(bytes) {
+    return Array.from(new Uint8Array(bytes))
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+}
+
+function hexToBytes(hex) {
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return bytes;
+}
+
+async function hashAdminPassword(password) {
+    if (!window.crypto?.subtle) {
+        throw new Error("Web Crypto API không khả dụng");
+    }
+
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const passwordKey = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"]
+    );
+    const derivedBits = await crypto.subtle.deriveBits(
+        {
+            name: "PBKDF2",
+            salt,
+            iterations: ADMIN_PASSWORD_ITERATIONS,
+            hash: "SHA-256"
+        },
+        passwordKey,
+        256
+    );
+
+    return {
+        algorithm: "PBKDF2-SHA-256",
+        iterations: ADMIN_PASSWORD_ITERATIONS,
+        salt: bytesToHex(salt),
+        hash: bytesToHex(derivedBits)
+    };
+}
+
+async function verifyAdminPassword(password, storedPassword) {
+    if (typeof storedPassword === "string") {
+        return password === storedPassword;
+    }
+
+    if (
+        !storedPassword ||
+        storedPassword.algorithm !== "PBKDF2-SHA-256"
+    ) {
+        return false;
+    }
+
+    const passwordKey = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"]
+    );
+    const derivedBits = await crypto.subtle.deriveBits(
+        {
+            name: "PBKDF2",
+            salt: hexToBytes(storedPassword.salt),
+            iterations: storedPassword.iterations,
+            hash: "SHA-256"
+        },
+        passwordKey,
+        256
+    );
+
+    return bytesToHex(derivedBits) === storedPassword.hash;
+}
+
+async function verifyAdminPin(pin, storedPin) {
+    if (typeof storedPin === "string") {
+        return pin === storedPin;
+    }
+
+    return await verifyAdminPassword(pin, storedPin);
+}
+
 const MQTT_CONFIG = {
     host: "1a85a5ce64c04c998b01fe92b1f946f6.s1.eu.hivemq.cloud",
     port: 8884,
@@ -816,9 +905,10 @@ async function confirmAdminPin() {
                 doc(db, "admin", adminDocumentId)
             );
 
-            isValidAdminPassword =
-                adminSnapshot.exists() &&
-                adminSnapshot.data().pin === pin;
+            if (adminSnapshot.exists()) {
+                const storedPin = adminSnapshot.data().pin;
+                isValidAdminPassword = storedPin === pin;
+            }
 
         } catch (error) {
 
@@ -990,8 +1080,8 @@ document.getElementById(
         }
 
 
-        if (newPassword.length < 4) {
-            error.textContent = "Mật khẩu mới phải có ít nhất 4 ký tự.";
+        if (newPassword.length < 8) {
+            error.textContent = "Mật khẩu mới phải có ít nhất 8 ký tự.";
             return;
         }
 
@@ -1013,14 +1103,18 @@ document.getElementById(
                 await getDoc(adminReference);
 
 
-            if (
-                !adminSnapshot.exists() ||
-                adminSnapshot.data().password !== currentPassword
-            ) {
+            if (!adminSnapshot.exists()) {
                 error.textContent = "Mật khẩu hiện tại không đúng.";
                 return;
             }
 
+            const isCurrentPasswordValid =
+                adminSnapshot.data().password === currentPassword;
+
+            if (!isCurrentPasswordValid) {
+                error.textContent = "Mật khẩu hiện tại không đúng.";
+                return;
+            }
 
             await updateDoc(
                 adminReference,
@@ -1132,14 +1226,18 @@ document.getElementById(
                 await getDoc(adminReference);
 
 
-            if (
-                !adminSnapshot.exists() ||
-                adminSnapshot.data().pin !== currentPin
-            ) {
+            if (!adminSnapshot.exists()) {
                 error.textContent = "PIN hiện tại không đúng.";
                 return;
             }
 
+            const isCurrentPinValid =
+                adminSnapshot.data().pin === currentPin;
+
+            if (!isCurrentPinValid) {
+                error.textContent = "PIN hiện tại không đúng.";
+                return;
+            }
 
             await updateDoc(
                 adminReference,
@@ -1491,6 +1589,9 @@ async function finishRegister() {
     );
 
 
+    const hashedUserPin =
+        await hashAdminPassword(userPin);
+
     const card = {
 
         id:
@@ -1505,7 +1606,7 @@ async function finishRegister() {
         uid,
 
         pin:
-            userPin,
+            hashedUserPin,
 
         signupDate:
             formatDate(now),
@@ -2283,10 +2384,15 @@ async function finishUpdatePin() {
 
     try {
 
+        const hashedPin =
+            await hashAdminPassword(pin);
+
         await updateDoc(
             doc(db, "registeredCabinets", card.firestoreId),
-            { pin }
+            { pin: hashedPin }
         );
+
+        card.pin = hashedPin;
 
     } catch (error) {
 
@@ -2294,9 +2400,6 @@ async function finishUpdatePin() {
         return;
 
     }
-
-    card.pin = pin;
-
 
     addHistory(
         card.cabinet,

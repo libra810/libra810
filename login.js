@@ -4,8 +4,90 @@ import {
     getDocs,
     limit,
     query,
+    updateDoc,
     where
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
+
+const ADMIN_PASSWORD_ITERATIONS = 150000;
+
+function bytesToHex(bytes) {
+    return Array.from(new Uint8Array(bytes))
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+}
+
+function hexToBytes(hex) {
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return bytes;
+}
+
+async function hashAdminPassword(password) {
+    if (!window.crypto?.subtle) {
+        throw new Error("Web Crypto API không khả dụng");
+    }
+
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const passwordKey = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"]
+    );
+    const derivedBits = await crypto.subtle.deriveBits(
+        {
+            name: "PBKDF2",
+            salt,
+            iterations: ADMIN_PASSWORD_ITERATIONS,
+            hash: "SHA-256"
+        },
+        passwordKey,
+        256
+    );
+
+    return {
+        algorithm: "PBKDF2-SHA-256",
+        iterations: ADMIN_PASSWORD_ITERATIONS,
+        salt: bytesToHex(salt),
+        hash: bytesToHex(derivedBits)
+    };
+}
+
+async function verifyAdminPassword(password, storedPassword) {
+    if (typeof storedPassword === "string") {
+        return password === storedPassword;
+    }
+
+    if (
+        !storedPassword ||
+        storedPassword.algorithm !== "PBKDF2-SHA-256"
+    ) {
+        return false;
+    }
+
+    const passwordKey = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"]
+    );
+    const derivedBits = await crypto.subtle.deriveBits(
+        {
+            name: "PBKDF2",
+            salt: hexToBytes(storedPassword.salt),
+            iterations: storedPassword.iterations,
+            hash: "SHA-256"
+        },
+        passwordKey,
+        256
+    );
+
+    return bytesToHex(derivedBits) === storedPassword.hash;
+}
 
 const cccdInput = document.getElementById("cccd");
 const pinInput = document.getElementById("pin");
@@ -57,9 +139,13 @@ async function loginUser() {
                 limit(1)
             );
             const snapshot = await getDocs(adminQuery);
-            const admin = snapshot.docs.find(
-                (candidate) => candidate.data().password === pin
-            );
+            let admin = null;
+            for (const candidate of snapshot.docs) {
+                if (candidate.data().password === pin) {
+                    admin = candidate;
+                    break;
+                }
+            }
 
             if (!admin) {
                 showError("Email hoặc mật khẩu Admin không đúng.");
@@ -101,13 +187,29 @@ async function loginUser() {
             snapshot = await getDocs(legacyUsersQuery);
         }
 
-        const user = snapshot.docs.find(
-            (candidate) => candidate.data().pin === pin
-        );
+        let user = null;
+        for (const candidate of snapshot.docs) {
+            if (
+                await verifyAdminPassword(
+                    pin,
+                    candidate.data().pin
+                )
+            ) {
+                user = candidate;
+                break;
+            }
+        }
 
         if (!user) {
             showError("CCCD  hoặc PIN không đúng.");
             return;
+        }
+
+        if (typeof user.data().pin === "string") {
+            await updateDoc(
+                user.ref,
+                { pin: await hashAdminPassword(pin) }
+            );
         }
 
         const userData = user.data();
