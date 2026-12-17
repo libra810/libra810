@@ -766,6 +766,53 @@ tbody tr:last-child td {
     color: #a06b15;
 }
 
+.view-btn {
+
+    background: #e8f1ff;
+
+    color: #315d9b;
+}
+
+.send-btn {
+
+    background: #e7f6f1;
+
+    color: #21775f;
+}
+
+.ciphertext-cell {
+
+    max-width: 180px;
+
+    min-width: 120px;
+}
+
+.ciphertext-value {
+
+    display: block;
+
+    max-width: 180px;
+
+    text-overflow: ellipsis;
+
+    white-space: nowrap;
+
+    overflow: hidden;
+}
+
+.ciphertext-actions {
+
+    display: flex;
+
+    flex-wrap: wrap;
+
+    justify-content: center;
+
+    gap: 3px;
+
+    margin-top: 4px;
+}
+
 
 .delete-table-btn {
 
@@ -875,6 +922,33 @@ tbody tr:last-child td {
 .small-modal {
 
     max-width: 320px;
+}
+
+.card-details {
+
+    display: grid;
+
+    gap: 8px;
+
+    margin: 14px 0;
+
+    font-size: 12px;
+
+    overflow-wrap: anywhere;
+}
+
+.card-details p {
+
+    padding: 8px;
+
+    border-radius: 6px;
+
+    background: #f4f8fa;
+}
+
+.card-details strong {
+
+    color: #29445a;
 }
 
 

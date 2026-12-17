@@ -233,6 +233,10 @@
                         </th>
 
                         <th>
+                            Ciphertext
+                        </th>
+
+                        <th>
                             Delete
                         </th>
 
@@ -1139,6 +1143,53 @@
                 Cancel
             </button>
 
+        </div>
+
+    </div>
+
+</div>
+
+
+
+<!-- =====================================================
+     MODAL - CARD DETAILS
+====================================================== -->
+
+<div
+    class="modal-overlay"
+    id="cardDetailsModal"
+>
+
+    <div class="modal">
+
+        <div class="modal-icon">
+            👁
+        </div>
+
+        <h2>
+            Thông tin Cabinet
+        </h2>
+
+        <div class="card-details">
+            <p><strong>Owner:</strong> <span id="detailOwner"></span></p>
+            <p><strong>CCCD:</strong> <span id="detailCccd"></span></p>
+            <p><strong>Phone:</strong> <span id="detailPhone"></span></p>
+            <p><strong>PersonalData:</strong> <span id="detailPersonalData"></span></p>
+            <p><strong>PIN:</strong> <span id="detailPin">PIN gốc không được lưu; chỉ có hash.</span></p>
+            <p><strong>Ciphertext:</strong> <span id="detailCiphertext"></span></p>
+        </div>
+
+        <p class="modal-note">
+            Nút Gửi MQTT gửi personData cùng dữ liệu PIN đã mã hóa, không yêu cầu nhập lại PIN.
+        </p>
+
+        <div class="modal-buttons">
+            <button
+                class="cancel-btn"
+                data-close="cardDetailsModal"
+            >
+                Đóng
+            </button>
         </div>
 
     </div>

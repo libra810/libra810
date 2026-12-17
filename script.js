@@ -27,6 +27,8 @@ const MQTT_CONFIG = {
     statusTopic: "esp32/status",
     doorTopic: "esp32/door",
     relayStatusTopic: "esp32/relay/status",
+    personDataTopic: "esp32/persondata",
+    ciphertextTopic: "esp32/cyphertext",
     username: "xuanphuc",
     password: "tnxp2004108"
 };
@@ -743,6 +745,25 @@ function requireAdmin(
     selectedCardIndex =
         index;
 
+    const sharedPinActions = [
+        "edit",
+        "renew",
+        "pin"
+    ];
+
+    if (
+        sharedPinActions.includes(action) &&
+        sessionStorage.getItem("cabinetActionsAdminPinVerified") === "true"
+    ) {
+        if (action === "edit") {
+            openEditModalForSelectedCard();
+        } else {
+            executeAdminAction();
+        }
+
+        return;
+    }
+
 
     const pinInput =
         document.getElementById(
@@ -786,6 +807,27 @@ function requireAdmin(
         100
     );
 
+}
+
+function openEditModalForSelectedCard() {
+    const card = registeredCards[selectedCardIndex];
+
+    if (!card) {
+        pendingAction = null;
+        return;
+    }
+
+    document.getElementById("editOwner").value =
+        card.owner || "";
+    document.getElementById("editcancuoccongdan").value =
+        card.cancuoccongdan || "";
+    document.getElementById("editPhone").value =
+        card.phone || "";
+    document.getElementById("editPersonalData").value =
+        card.personalData || "";
+
+    openModal(editModal);
+    pendingAction = null;
 }
 
 
@@ -864,35 +906,15 @@ async function confirmAdminPin() {
         adminPinModal
     );
 
+    if (["edit", "renew", "pin"].includes(pendingAction)) {
+        sessionStorage.setItem("cabinetActionsAdminPinVerified", "true");
+    }
 
     if (pendingAction === "edit") {
-
-        const card =
-            registeredCards[selectedCardIndex];
-
-        if (!card) {
-            pendingAction = null;
-            return;
-        }
-
-        document.getElementById("editOwner").value =
-            card.owner;
-
-        document.getElementById("editcancuoccongdan").value =
-            card.cancuoccongdan;
-
-        document.getElementById("editPhone").value =
-            card.phone;
-
-        document.getElementById("editPersonalData").value =
-            card.personalData;
-
-        openModal(editModal);
-        pendingAction = null;
+        openEditModalForSelectedCard();
         return;
 
     }
-
 
     await executeAdminAction();
 
@@ -1194,6 +1216,11 @@ async function executeAdminAction() {
 
             break;
 
+        case "viewCard":
+
+            openCardDetails(selectedCardIndex);
+
+            break;
 
         case "renew":
 
@@ -1543,6 +1570,9 @@ async function finishRegister() {
         personalData:
             qr.cipherHex,
 
+        ciphertext:
+            "",
+
         qrId:
             qr.qrId,
 
@@ -1566,7 +1596,8 @@ async function finishRegister() {
             pinIter: card.pinIter,
             qrId: card.qrId,
             qrIssued: card.qrIssued,
-            signupDate: card.signupDate
+            signupDate: card.signupDate,
+            ciphertext: ""
         };
 
         await setDoc(
@@ -1650,7 +1681,7 @@ function renderCards() {
             <tr>
 
                 <td
-                    colspan="10"
+                    colspan="12"
                     class="empty"
                 >
                     Không có thẻ nào trong hệ thống.
@@ -1674,7 +1705,8 @@ function renderCards() {
 
 
     sortedCards.forEach(
-        (card, index) => {
+        card => {
+            const index = registeredCards.indexOf(card);
 
             const maskedCccd = "---";
             const maskedPhone = "---";
@@ -1770,6 +1802,34 @@ function renderCards() {
 
                 </td>
 
+                <td class="ciphertext-cell">
+                    <span
+                        class="ciphertext-value"
+                        title="${escapeHTML(card.ciphertext || "")}"
+                    >
+                        ${escapeHTML(card.ciphertext)}
+                    </span>
+
+                    <div class="ciphertext-actions">
+                    <button
+                        class="table-btn view-btn"
+                        data-action="view"
+                        data-index="${index}"
+                    >
+                        Xem
+                    </button>
+
+                    <button
+                        class="table-btn send-btn"
+                        data-action="send"
+                        data-index="${index}"
+                    >
+                        Sent
+                    </button>
+                    </div>
+
+                </td>
+
 
                 <td>
 
@@ -1857,6 +1917,14 @@ document.getElementById(
                 updatePin(index);
                 break;
 
+            case "view":
+                requireAdmin("viewCard", index);
+                break;
+
+            case "send":
+                sendCardData(index, button);
+                break;
+
             case "delete":
                 deleteCard(index);
                 break;
@@ -1868,6 +1936,79 @@ document.getElementById(
 
     }
 );
+
+function openCardDetails(index) {
+    const card = registeredCards[index];
+
+    if (!card) {
+        return;
+    }
+
+    document.getElementById("detailOwner").textContent =
+        card.owner || "---";
+    document.getElementById("detailCccd").textContent =
+        card.cancuoccongdan || "---";
+    document.getElementById("detailPhone").textContent =
+        card.phone || "---";
+    document.getElementById("detailPersonalData").textContent =
+        card.personalData || "---";
+    document.getElementById("detailCiphertext").textContent =
+        card.ciphertext || "---";
+
+    openModal(document.getElementById("cardDetailsModal"));
+}
+
+function sendCardData(index, sendButton) {
+    const card = registeredCards[index];
+
+    if (!card) {
+        showToast("Không tìm thấy đăng ký Cabinet", "error");
+        return;
+    }
+
+    if (!card.pinSalt || !card.pinHash) {
+        showToast("Không có dữ liệu PIN đã mã hóa. Hãy cập nhật PIN trước.", "error");
+        return;
+    }
+
+    if (!mqttClient || !mqttClient.connected) {
+        showToast("HiveMQ chưa kết nối. Vui lòng thử lại sau.", "error");
+        return;
+    }
+
+    const message = JSON.stringify({
+        uid: card.firestoreId,
+        personData: card.personalData || "",
+        pinHash: card.pinHash,
+        pinSalt: card.pinSalt,
+        pinIter: card.pinIter || PIN_ITERATIONS
+    });
+
+    sendButton.disabled = true;
+
+    try {
+        mqttClient.publish(
+            MQTT_CONFIG.personDataTopic,
+            message,
+            { qos: 1 },
+            publishError => {
+                sendButton.disabled = false;
+
+                if (publishError) {
+                    console.error("Không thể gửi dữ liệu Cabinet qua MQTT:", publishError);
+                    showToast("Gửi MQTT thất bại. Vui lòng thử lại.", "error");
+                    return;
+                }
+
+                showToast("Đã gửi personData và dữ liệu PIN đã mã hóa lên MQTT");
+            }
+        );
+    } catch (error) {
+        sendButton.disabled = false;
+        console.error("Không thể gửi dữ liệu Cabinet qua MQTT:", error);
+        showToast("Gửi MQTT thất bại. Vui lòng thử lại.", "error");
+    }
+}
 
 
 /* =====================================================
@@ -2583,7 +2724,8 @@ function connectToHiveMQ() {
         const topics = [
             MQTT_CONFIG.statusTopic,
             MQTT_CONFIG.doorTopic,
-            MQTT_CONFIG.relayStatusTopic
+            MQTT_CONFIG.relayStatusTopic,
+            MQTT_CONFIG.ciphertextTopic
         ];
 
         mqttClient.subscribe(topics, error => {
@@ -2602,6 +2744,11 @@ function connectToHiveMQ() {
         const message = typeof payload === "string"
             ? payload
             : new TextDecoder().decode(payload);
+
+        if (topic === MQTT_CONFIG.ciphertextTopic) {
+            saveIncomingCiphertext(message);
+            return;
+        }
 
         // Relay nha ra (LOCKED) -> tat het cong tac
         if (
@@ -2636,6 +2783,54 @@ function connectToHiveMQ() {
         console.error("Loi HiveMQ:", error);
     });
 
+}
+
+async function saveIncomingCiphertext(message) {
+    let response;
+
+    try {
+        response = JSON.parse(message);
+    } catch (error) {
+        console.error("MQTT ciphertext phải là JSON hợp lệ:", error);
+        return;
+    }
+
+    if (!response || typeof response !== "object") {
+        console.error("MQTT ciphertext phải là một đối tượng JSON.");
+        return;
+    }
+
+    const uid = typeof response.uid === "string"
+        ? response.uid.trim()
+        : "";
+    const ciphertext = typeof response.ciphertext === "string"
+        ? response.ciphertext.trim()
+        : "";
+
+    if (!uid || !ciphertext) {
+        console.error("MQTT ciphertext cần có uid và ciphertext.");
+        return;
+    }
+
+    try {
+        await updateDoc(
+            doc(db, "registeredCabinets", uid),
+            { ciphertext }
+        );
+
+        const card = registeredCards.find(
+            item => item.firestoreId === uid
+        );
+
+        if (card) {
+            card.ciphertext = ciphertext;
+            renderCards();
+        }
+
+        showToast("Đã cập nhật Ciphertext từ ESP32");
+    } catch (error) {
+        showFirestoreError("Cập nhật Ciphertext", error);
+    }
 }
 
 /* =====================================================
@@ -3203,10 +3398,15 @@ async function loadRegisteredCabinets() {
             );
 
         registeredCards = snapshot.docs.map(
-            documentSnapshot => ({
-                firestoreId: documentSnapshot.id,
-                ...documentSnapshot.data()
-            })
+            documentSnapshot => {
+                const data = documentSnapshot.data();
+
+                return {
+                    firestoreId: documentSnapshot.id,
+                    ...data,
+                    ciphertext: data.ciphertext ?? ""
+                };
+            }
         );
 
         syncCabinetAvailability();
@@ -3252,6 +3452,10 @@ document.getElementById(
 
         sessionStorage.removeItem(
             "adminLoggedIn"
+        );
+
+        sessionStorage.removeItem(
+            "cabinetActionsAdminPinVerified"
         );
 
 
