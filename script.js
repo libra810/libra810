@@ -1,2424 +1,1113 @@
-import { db } from "./firebase-config.js";
-import {
-    collection,
-    deleteField,
-    deleteDoc,
-    doc,
-    getDoc,
-    getDocs,
-    setDoc,
-    updateDoc
-} from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
-
-const ADMIN_PASSWORD_ITERATIONS = 150000;
-
-function bytesToHex(bytes) {
-    return Array.from(new Uint8Array(bytes))
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("");
-}
-
-function hexToBytes(hex) {
-    const bytes = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < bytes.length; i++) {
-        bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    }
-    return bytes;
-}
-
-async function hashAdminPassword(password) {
-    if (!window.crypto?.subtle) {
-        throw new Error("Web Crypto API không khả dụng");
-    }
-
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const passwordKey = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(password),
-        "PBKDF2",
-        false,
-        ["deriveBits"]
-    );
-    const derivedBits = await crypto.subtle.deriveBits(
-        {
-            name: "PBKDF2",
-            salt,
-            iterations: ADMIN_PASSWORD_ITERATIONS,
-            hash: "SHA-256"
-        },
-        passwordKey,
-        256
-    );
-
-    return {
-        algorithm: "PBKDF2-SHA-256",
-        iterations: ADMIN_PASSWORD_ITERATIONS,
-        salt: bytesToHex(salt),
-        hash: bytesToHex(derivedBits)
-    };
-}
-
-async function verifyAdminPassword(password, storedPassword) {
-    if (typeof storedPassword === "string") {
-        return password === storedPassword;
-    }
-
-    if (
-        !storedPassword ||
-        storedPassword.algorithm !== "PBKDF2-SHA-256"
-    ) {
-        return false;
-    }
-
-    const passwordKey = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(password),
-        "PBKDF2",
-        false,
-        ["deriveBits"]
-    );
-    const derivedBits = await crypto.subtle.deriveBits(
-        {
-            name: "PBKDF2",
-            salt: hexToBytes(storedPassword.salt),
-            iterations: storedPassword.iterations,
-            hash: "SHA-256"
-        },
-        passwordKey,
-        256
-    );
-
-    return bytesToHex(derivedBits) === storedPassword.hash;
-}
-
-async function verifyAdminPin(pin, storedPin) {
-    if (typeof storedPin === "string") {
-        return pin === storedPin;
-    }
-
-    return await verifyAdminPassword(pin, storedPin);
-}
-
-const MQTT_CONFIG = {
-    host: "1a85a5ce64c04c998b01fe92b1f946f6.s1.eu.hivemq.cloud",
-    port: 8884,
-    path: "/mqtt",
-    topic: "esp32/lock",
-    statusTopic: "esp32/status",
-    relayStatusTopic: "esp32/relay/status",
-    username: "xuanphuc",
-    password: "tnxp2004108"
-};
-
-let mqttClient = null;
-
 /* =====================================================
-   SMART CABINET
-   SCRIPT.JS
+   RESET
 ===================================================== */
 
-
-/* =====================================================
-   DATA
-===================================================== */
-
-let registeredCards = [];
-
-let historyData = [];
-
-const pendingHistoryWrites = new Map();
-
-let pendingAction = null;
-
-let selectedCardIndex = null;
-
-let selectedCabinet = null;
-
-let selectedHistoryId = null;
-
-const TOTAL_CABINETS = 10;
-const DEMO_CABINET_COUNT = 2;
-
-const registeredCabinetsCollection =
-    collection(db, "registeredCabinets");
-
-const historyCollection =
-    collection(db, "history");
-
-/* =====================================================
-   ADMIN LOGIN CHECK
-===================================================== */
-
-const isLoggedIn =
-    localStorage.getItem("adminLoggedIn") === "true"
-    ||
-    sessionStorage.getItem("adminLoggedIn") === "true";
-
-
-if (!isLoggedIn) {
-
-    window.location.replace(
-        "login.html"
-    );
-
-}
-/* =====================================================
-   DOM
-===================================================== */
-
-const registerModal =
-    document.getElementById("registerModal");
-
-const adminPinModal =
-    document.getElementById("adminPinModal");
-
-const editModal =
-    document.getElementById("editModal");
-
-const renewModal =
-    document.getElementById("renewModal");
-
-const updatePinModal =
-    document.getElementById("updatePinModal");
-
-const deleteModal =
-    document.getElementById("deleteModal");
-
-const changeAdminPasswordModal =
-    document.getElementById("changeAdminPasswordModal");
-
-const changeAdminPinModal =
-    document.getElementById("changeAdminPinModal");
-
-
-/* =====================================================
-   CLOCK
-===================================================== */
-
-function updateClock() {
-
-    const clock =
-        document.getElementById("clock");
-
-
-    if (!clock) {
-        return;
-    }
-
-
-    const now =
-        new Date();
-
-
-    const hours =
-        String(now.getHours())
-            .padStart(2, "0");
-
-
-    const minutes =
-        String(now.getMinutes())
-            .padStart(2, "0");
-
-
-    const seconds =
-        String(now.getSeconds())
-            .padStart(2, "0");
-
-
-    clock.textContent =
-        `${hours}:${minutes}:${seconds}`;
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
 }
 
 
-function renderCabinetControls() {
+body {
 
-    const cabinetList =
-        document.getElementById("cabinetList");
+    font-family:
+        Arial,
+        Helvetica,
+        sans-serif;
 
-    if (cabinetList) {
-        cabinetList.innerHTML = Array.from(
-            { length: DEMO_CABINET_COUNT },
-            (_, index) => {
-                const cabinetNumber = index + 1;
-                return `
-                    <div class="cabinet-card">
-                        <div class="cabinet-image" id="cabinetImage${cabinetNumber}">
-                            <div class="cabinet-door">
-                                <div class="handle"></div>
-                            </div>
-                        </div>
-                        <div class="cabinet-info">
-                            <h2>CABINET ${cabinetNumber}</h2>
-                            <div class="status">
-                                <span class="status-dot" id="statusDot${cabinetNumber}"></span>
-                                <span id="statusText${cabinetNumber}">CLOSED</span>
-                            </div>
-                        </div>
-                        <label class="switch">
-                            <input type="checkbox" id="switch${cabinetNumber}">
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                `;
-            }
-        ).join("");
-    }
+    background: #e9f7fc;
 
-    const cabinetSelect =
-        document.getElementById("cabinetSelect");
+    color: #172b3a;
 
-    if (cabinetSelect) {
-        cabinetSelect.innerHTML = Array.from(
-            { length: TOTAL_CABINETS },
-            (_, index) => {
-                const cabinetNumber = index + 1;
-                return `<option value="Cabinet ${cabinetNumber}">Cabinet ${cabinetNumber}</option>`;
-            }
-        ).join("");
-    }
-
-    const historyCabinet =
-        document.getElementById("historyCabinet");
-
-    if (historyCabinet) {
-        historyCabinet.innerHTML = [
-            '<option value="all">Tất cả tủ</option>',
-            ...Array.from(
-                { length: TOTAL_CABINETS },
-                (_, index) => {
-                    const cabinetNumber = index + 1;
-                    return `<option value="Cabinet ${cabinetNumber}">Cabinet ${cabinetNumber}</option>`;
-                }
-            )
-        ].join("");
-    }
-
-    Array.from(
-        { length: DEMO_CABINET_COUNT },
-        (_, index) => {
-            const cabinetNumber = index + 1;
-            const switchElement =
-                document.getElementById(`switch${cabinetNumber}`);
-
-            if (switchElement) {
-                switchElement.onchange = function () {
-                    selectedCabinet = cabinetNumber;
-                    finishToggle();
-                };
-            }
-        }
-    );
-}
-
-
-updateClock();
-
-renderCabinetControls();
-
-
-setInterval(
-    updateClock,
-    1000
-);
-
-
-/* =====================================================
-   DATE
-===================================================== */
-
-function getTodayInputDate() {
-
-    const now =
-        new Date();
-
-
-    const year =
-        now.getFullYear();
-
-
-    const month =
-        String(now.getMonth() + 1)
-            .padStart(2, "0");
-
-
-    const day =
-        String(now.getDate())
-            .padStart(2, "0");
-
-
-    return `${year}-${month}-${day}`;
+    min-height: 100vh;
 }
 
 
 /* =====================================================
-   FORMAT DATE
+   HEADER
 ===================================================== */
 
-function formatDate(date) {
+.top-header {
 
-    const d =
-        new Date(date);
+    height: 48px;
+
+    background: #ffffff;
+
+    display: flex;
+
+    align-items: center;
+
+    justify-content: space-between;
+
+    padding: 0 16px;
+
+    box-shadow:
+        0 1px 5px rgba(0, 0, 0, .08);
+}
 
 
-    const day =
-        String(d.getDate())
-            .padStart(2, "0");
+.header-left {
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 12px;
+}
 
 
-    const month =
-        String(d.getMonth() + 1)
-            .padStart(2, "0");
+.iuh-logo {
+
+    width: 70px;
+
+    height: auto;
+}
 
 
-    const year =
-        d.getFullYear();
+.header-title {
+
+    font-size: 14px;
+
+    font-weight: 700;
+
+    color: #29445a;
+}
 
 
-    return `${day}/${month}/${year}`;
+.header-right {
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 12px;
+
+    font-size: 12px;
+}
+
+
+.logout-btn {
+
+    border: none;
+
+    background: #edf5f8;
+
+    color: #506875;
+
+    padding: 7px 11px;
+
+    border-radius: 7px;
+
+    font-size: 11px;
+
+    cursor: pointer;
+}
+
+
+.logout-btn:hover {
+
+    background: #dcebef;
 }
 
 
 /* =====================================================
-   FORMAT DATE INPUT
+   MAIN
 ===================================================== */
 
-function formatDateFromInput(value) {
+.container {
 
-    if (!value) {
-        return "";
-    }
+    width: 98%;
 
+    max-width: 1200px;
 
-    const parts =
-        value.split("-");
+    margin: auto;
 
-
-    if (parts.length !== 3) {
-        return value;
-    }
-
-
-    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    padding: 10px 0 15px;
 }
 
 
 /* =====================================================
-   FORMAT TIME
+   BANNER
 ===================================================== */
 
-function formatTime(date) {
-
-    return new Date(date)
-        .toLocaleTimeString(
-            "vi-VN",
-            {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit"
-            }
-        );
-}
-
-
-/* =====================================================
-   INITIAL DATE
-===================================================== */
-
-const historyDate =
-    document.getElementById(
-        "historyDate"
-    );
-
-
-if (historyDate) {
-
-    historyDate.value =
-        getTodayInputDate();
-
-}
-
-const nowForExport = new Date();
-const exportDateInput = document.getElementById("exportHistoryDate");
-const exportMonthInput = document.getElementById("exportHistoryMonth");
-const exportYearInput = document.getElementById("exportHistoryYear");
-
-if (exportDateInput) {
-    exportDateInput.value = getTodayInputDate();
-}
-
-if (exportMonthInput) {
-    exportMonthInput.value = getTodayInputDate().slice(0, 7);
-}
-
-if (exportYearInput) {
-    exportYearInput.value = String(nowForExport.getFullYear());
-}
-
-
-/* =====================================================
-   UID / PERSONAL DATA
-   DỰA TRÊN TÊN + CCCD ĐỂ GIẢM TRÙNG LẶP KHI DỮ LIỆU LỚN
-===================================================== */
-
-function normalizeSeed(value) {
-
-    return String(value || "")
-        .trim()
-        .toUpperCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .replace(/\s+/g, "");
-
-}
-
-function buildUserSeed(owner, cccd) {
-
-    const normalOwner = normalizeSeed(owner);
-    const normalCccd = normalizeSeed(cccd);
-
-    return `${normalOwner}|${normalCccd}` || "SMARTCABINET";
-
-}
-
-function generateDeterministicValue(seed, length, chars) {
-
-    let hash = 2166136261;
-
-    for (let i = 0; i < seed.length; i++) {
-
-        hash ^= seed.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-
-    }
-
-    let result = "";
-
-    for (let i = 0; i < length; i++) {
-
-        hash = (hash + 0x9e3779b9) >>> 0;
-        result += chars[hash % chars.length];
-
-    }
-
-    return result;
-
-}
-
-function generateUID(owner, cccd) {
-
-    const seed = buildUserSeed(owner, cccd);
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ123456789";
-
-    return generateDeterministicValue(
-        `${seed}:UID`,
-        32,
-        chars
-    );
-
-}
-
-function generatePersonalData(owner, cccd) {
-
-    const seed = buildUserSeed(owner, cccd);
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-
-    return generateDeterministicValue(
-        `${seed}:PERSONAL`,
-        32,
-        chars
-    );
-
-}
-
-
-/* =====================================================
-   CABINET AVAILABILITY
-===================================================== */
-
-function isCabinetRegistered(cabinetName) {
-
-    return registeredCards.some(
-        card => card.cabinet === cabinetName
-    );
-
-}
-
-function iscancuoccongdanRegistered(cancuoccongdan) {
-
-    const normalizedCancuoccongdan =
-        cancuoccongdan.trim().toLowerCase();
-
-    return registeredCards.some(
-        card =>
-            String(card.cancuoccongdan || "")
-                .trim()
-                .toLowerCase() === normalizedCancuoccongdan
-    );
-
-}
-
-function syncCabinetAvailability() {
-
-    const cabinetSelect =
-        document.getElementById("cabinetSelect");
-
-    const registerBtn =
-        document.getElementById("openRegisterBtn");
-
-    if (!cabinetSelect) {
-        return;
-    }
-
-    const options =
-        [...cabinetSelect.options];
-
-    let hasAvailableCabinet = false;
-
-    options.forEach(option => {
-
-        const occupied =
-            isCabinetRegistered(option.value);
-
-        option.disabled = occupied;
-
-        if (!occupied) {
-            hasAvailableCabinet = true;
-        }
-
-    });
-
-    const selectedValue =
-        cabinetSelect.value;
-
-    if (
-        selectedValue &&
-        !options.some(
-            option =>
-                option.value === selectedValue &&
-                !option.disabled
-        )
-    ) {
-
-        const firstAvailable =
-            options.find(
-                option => !option.disabled
-            );
-
-        if (firstAvailable) {
-            cabinetSelect.value =
-                firstAvailable.value;
-        }
-
-    }
-
-    if (registerBtn) {
-        registerBtn.disabled = !hasAvailableCabinet;
-    }
-
-}
-
-/* =====================================================
-   MODAL OPEN
-===================================================== */
-
-function openModal(modal) {
-
-    if (!modal) {
-        return;
-    }
-
-
-    modal.classList.add(
-        "show"
-    );
-
-}
-
-
-/* =====================================================
-   MODAL CLOSE
-===================================================== */
-
-function closeModal(modal) {
-
-    if (!modal) {
-        return;
-    }
-
-
-    modal.classList.remove(
-        "show"
-    );
-
-}
-
-
-/* =====================================================
-   CLOSE ALL MODALS
-===================================================== */
-
-function closeAllModals() {
-
-    document.querySelectorAll(
-        ".modal-overlay"
-    ).forEach(
-        modal => {
-
-            modal.classList.remove(
-                "show"
-            );
-
-        }
-    );
-
-}
-
-
-/* =====================================================
-   TOAST
-===================================================== */
-
-function showToast(
-    message,
-    type = "success"
-) {
-
-    const toast =
-        document.getElementById(
-            "toast"
+.project-banner {
+
+    background:
+        linear-gradient(
+            135deg,
+            #224965,
+            #147b72
         );
 
+    color: #ffffff;
 
-    if (!toast) {
-        return;
-    }
+    text-align: center;
 
+    border-radius: 13px;
 
-    toast.textContent =
-        message;
+    padding: 17px 25px 15px;
 
+    margin-bottom: 18px;
 
-    toast.classList.remove(
-        "error"
-    );
-
-
-    if (type === "error") {
-
-        toast.classList.add(
-            "error"
-        );
-
-    }
-
-
-    toast.classList.add(
-        "show"
-    );
-
-
-    setTimeout(
-        () => {
-
-            toast.classList.remove(
-                "show"
-            );
-
-        },
-        2500
-    );
-
+    box-shadow:
+        0 4px 10px rgba(0,0,0,.12);
 }
 
-function showFirestoreError(action, error) {
 
-    console.error(`Firestore ${action} error:`, error);
+.project-banner h1 {
 
-    showToast(
-        `${action} thất bại. Vui lòng thử lại.`,
-        "error"
-    );
+    max-width: 1100px;
 
+    margin: auto;
+
+    font-size: 20px;
+
+    line-height: 1.25;
+
+    font-weight: 800;
+}
+
+
+.faculty {
+
+    margin-top: 10px;
+
+    font-size: 10px;
+
+    font-weight: 600;
+
+    color: #d3eeee;
 }
 
 
 /* =====================================================
-   CLOSE BUTTONS
+   MEMBERS
 ===================================================== */
 
-document.querySelectorAll(
-    "[data-close]"
-).forEach(
-    button => {
+.member-list {
 
-        button.addEventListener(
-            "click",
-            () => {
+    display: flex;
 
-                const modalId =
-                    button.dataset.close;
+    justify-content: center;
 
+    align-items: center;
 
-                const modal =
-                    document.getElementById(
-                        modalId
-                    );
+    flex-wrap: wrap;
+
+    gap: 9px;
+
+    margin-top: 12px;
+}
 
 
-                closeModal(
-                    modal
-                );
+.member {
 
-            }
-        );
+    display: flex;
 
-    }
-);
+    align-items: center;
 
+    gap: 7px;
 
-/* =====================================================
-   CLICK OUTSIDE MODAL
-===================================================== */
+    padding: 7px 12px;
 
-document.querySelectorAll(
-    ".modal-overlay"
-).forEach(
-    modal => {
+    background:
+        rgba(255,255,255,.12);
 
-        modal.addEventListener(
-            "click",
-            event => {
+    border-radius: 20px;
 
-                if (
-                    event.target === modal
-                ) {
-
-                    closeModal(
-                        modal
-                    );
-
-                }
-
-            }
-        );
-
-    }
-);
+    font-size: 10px;
+}
 
 
-/* =====================================================
-   ADMIN AUTHENTICATION
-===================================================== */
+.member span {
 
-function requireAdmin(
-    action,
-    index = null
-) {
+    color: #d5eeee;
 
-    pendingAction =
-        action;
-
-
-    selectedCardIndex =
-        index;
-
-
-    const pinInput =
-        document.getElementById(
-            "adminPinInput"
-        );
-
-
-    const error =
-        document.getElementById(
-            "adminPinError"
-        );
-
-
-    if (pinInput) {
-
-        pinInput.value = "";
-
-    }
-
-
-    if (error) {
-
-        error.classList.remove(
-            "show"
-        );
-
-    }
-
-
-    openModal(
-        adminPinModal
-    );
-
-
-    setTimeout(
-        () => {
-
-            pinInput?.focus();
-
-        },
-        100
-    );
-
+    font-size: 9px;
 }
 
 
 /* =====================================================
-   ADMIN PIN CONFIRM
+   CABINET LIST
 ===================================================== */
 
-async function confirmAdminPin() {
+.cabinet-list {
 
-    const pinInput =
-        document.getElementById(
-            "adminPinInput"
-        );
+    width: 82%;
 
+    margin: 0 auto 8px;
 
-    const error =
-        document.getElementById(
-            "adminPinError"
-        );
+    display: grid;
 
+    grid-template-columns:
+        repeat(2, 1fr);
 
-    const pin =
-        pinInput?.value.trim();
-
-
-    const adminDocumentId =
-        localStorage.getItem("adminDocumentId");
-
-
-    let isValidAdminPassword = false;
-
-
-    if (adminDocumentId && pin) {
-
-        try {
-
-            const adminSnapshot = await getDoc(
-                doc(db, "admin", adminDocumentId)
-            );
-
-            if (adminSnapshot.exists()) {
-                const storedPin = adminSnapshot.data().pin;
-                isValidAdminPassword = storedPin === pin;
-            }
-
-        } catch (error) {
-
-            console.error("Không thể xác thực Admin:", error);
-
-        }
-
-    }
-
-
-    if (!isValidAdminPassword) {
-
-        error.textContent =
-            "PIN ADMIN không chính xác.";
-
-
-        error.classList.add(
-            "show"
-        );
-
-
-        return;
-
-    }
-
-
-    error.classList.remove(
-        "show"
-    );
-
-
-    closeModal(
-        adminPinModal
-    );
-
-
-    if (pendingAction === "edit") {
-
-        const card =
-            registeredCards[selectedCardIndex];
-
-        if (!card) {
-            pendingAction = null;
-            return;
-        }
-
-        document.getElementById("editOwner").value =
-            card.owner;
-
-        document.getElementById("editcancuoccongdan").value =
-            card.cancuoccongdan;
-
-        document.getElementById("editPhone").value =
-            card.phone;
-
-        document.getElementById("editPersonalData").value =
-            card.personalData;
-
-        openModal(editModal);
-        pendingAction = null;
-        return;
-
-    }
-
-
-    await executeAdminAction();
-
-}
-
-
-document.getElementById(
-    "confirmAdminPin"
-)?.addEventListener(
-    "click",
-    confirmAdminPin
-);
-
-
-/* =====================================================
-   ENTER ADMIN PIN
-===================================================== */
-
-document.getElementById(
-    "adminPinInput"
-)?.addEventListener(
-    "keydown",
-    event => {
-
-        if (
-            event.key === "Enter"
-        ) {
-
-            confirmAdminPin();
-
-        }
-
-    }
-);
-
-
-/* =====================================================
-   CHANGE ADMIN PASSWORD
-===================================================== */
-
-document.getElementById(
-    "changeAdminPasswordBtn"
-)?.addEventListener(
-    "click",
-    () => {
-
-        document.getElementById(
-            "currentAdminPassword"
-        ).value = "";
-
-        document.getElementById(
-            "newAdminPassword"
-        ).value = "";
-
-        document.getElementById(
-            "confirmAdminPassword"
-        ).value = "";
-
-        document.getElementById(
-            "adminPasswordError"
-        ).textContent = "";
-
-        openModal(changeAdminPasswordModal);
-
-    }
-);
-
-
-document.getElementById(
-    "saveAdminPasswordBtn"
-)?.addEventListener(
-    "click",
-    async () => {
-
-        const currentPassword = document.getElementById(
-            "currentAdminPassword"
-        ).value.trim();
-
-        const newPassword = document.getElementById(
-            "newAdminPassword"
-        ).value.trim();
-
-        const confirmPassword = document.getElementById(
-            "confirmAdminPassword"
-        ).value.trim();
-
-        const error = document.getElementById(
-            "adminPasswordError"
-        );
-
-        const adminDocumentId =
-            localStorage.getItem("adminDocumentId");
-
-
-        if (!adminDocumentId) {
-            error.textContent =
-                "Phiên đăng nhập cũ. Vui lòng đăng xuất và đăng nhập lại.";
-            return;
-        }
-
-
-        if (!currentPassword || !newPassword || !confirmPassword) {
-            error.textContent = "Vui lòng nhập đầy đủ mật khẩu.";
-            return;
-        }
-
-
-        if (newPassword.length < 8) {
-            error.textContent = "Mật khẩu mới phải có ít nhất 8 ký tự.";
-            return;
-        }
-
-
-        if (newPassword !== confirmPassword) {
-            error.textContent = "Xác nhận mật khẩu mới không khớp.";
-            return;
-        }
-
-
-        try {
-
-            const adminReference = doc(
-                db,
-                "admin",
-                adminDocumentId
-            );
-            const adminSnapshot =
-                await getDoc(adminReference);
-
-
-            if (!adminSnapshot.exists()) {
-                error.textContent = "Mật khẩu hiện tại không đúng.";
-                return;
-            }
-
-            const isCurrentPasswordValid =
-                adminSnapshot.data().password === currentPassword;
-
-            if (!isCurrentPasswordValid) {
-                error.textContent = "Mật khẩu hiện tại không đúng.";
-                return;
-            }
-
-            await updateDoc(
-                adminReference,
-                { password: newPassword }
-            );
-
-            closeModal(changeAdminPasswordModal);
-            showToast("Đổi mật khẩu Admin thành công");
-
-        } catch (changePasswordError) {
-
-            console.error(
-                "Không thể đổi mật khẩu Admin:",
-                changePasswordError
-            );
-            error.textContent = "Không thể đổi mật khẩu lúc này.";
-
-        }
-
-    }
-);
-
-
-/* =====================================================
-   CHANGE ADMIN PIN
-===================================================== */
-
-document.getElementById(
-    "changeAdminPinBtn"
-)?.addEventListener(
-    "click",
-    () => {
-
-        document.getElementById(
-            "currentAdminPin"
-        ).value = "";
-
-        document.getElementById(
-            "newAdminPin"
-        ).value = "";
-
-        document.getElementById(
-            "confirmNewAdminPin"
-        ).value = "";
-
-        document.getElementById(
-            "adminPinChangeError"
-        ).textContent = "";
-
-        openModal(changeAdminPinModal);
-
-    }
-);
-
-
-document.getElementById(
-    "saveAdminPinBtn"
-)?.addEventListener(
-    "click",
-    async () => {
-
-        const currentPin = document.getElementById(
-            "currentAdminPin"
-        ).value.trim();
-
-        const newPin = document.getElementById(
-            "newAdminPin"
-        ).value.trim();
-
-        const confirmPin = document.getElementById(
-            "confirmNewAdminPin"
-        ).value.trim();
-
-        const error = document.getElementById(
-            "adminPinChangeError"
-        );
-
-        const adminDocumentId =
-            localStorage.getItem("adminDocumentId");
-
-
-        if (!adminDocumentId) {
-            error.textContent =
-                "Phiên đăng nhập cũ. Vui lòng đăng xuất và đăng nhập lại.";
-            return;
-        }
-
-
-        if (!/^\d{4,10}$/.test(newPin)) {
-            error.textContent = "PIN mới phải gồm 4-10 chữ số.";
-            return;
-        }
-
-
-        if (newPin !== confirmPin) {
-            error.textContent = "Xác nhận PIN mới không khớp.";
-            return;
-        }
-
-
-        try {
-
-            const adminReference = doc(
-                db,
-                "admin",
-                adminDocumentId
-            );
-            const adminSnapshot =
-                await getDoc(adminReference);
-
-
-            if (!adminSnapshot.exists()) {
-                error.textContent = "PIN hiện tại không đúng.";
-                return;
-            }
-
-            const isCurrentPinValid =
-                adminSnapshot.data().pin === currentPin;
-
-            if (!isCurrentPinValid) {
-                error.textContent = "PIN hiện tại không đúng.";
-                return;
-            }
-
-            await updateDoc(
-                adminReference,
-                { pin: newPin }
-            );
-
-            closeModal(changeAdminPinModal);
-            showToast("Đổi PIN Admin thành công");
-
-        } catch (changePinError) {
-
-            console.error(
-                "Không thể đổi PIN Admin:",
-                changePinError
-            );
-            error.textContent = "Không thể đổi PIN lúc này.";
-
-        }
-
-    }
-);
-
-
-/* =====================================================
-   EXECUTE ADMIN ACTION
-===================================================== */
-
-async function executeAdminAction() {
-
-    switch (pendingAction) {
-
-        case "register":
-
-            await finishRegister();
-
-            break;
-
-
-        case "edit":
-
-            await finishEdit();
-
-            break;
-
-
-        case "renew":
-
-            await finishRenew();
-
-            break;
-
-
-        case "pin":
-
-            await finishUpdatePin();
-
-            break;
-
-
-        case "delete":
-
-            await finishDelete();
-
-            break;
-
-
-        case "deleteHistory":
-
-            await finishDeleteHistory();
-
-            break;
-
-
-        default:
-
-            break;
-
-    }
-
-
-    pendingAction =
-        null;
-
+    gap: 25px;
 }
 
 
 /* =====================================================
-   REGISTER - OPEN
+   CABINET CARD
 ===================================================== */
 
-document.getElementById(
-    "openRegisterBtn"
-)?.addEventListener(
-    "click",
-    openRegisterModal
-);
+.cabinet-card {
 
+    min-height: 88px;
 
-function openRegisterModal() {
+    background: #ffffff;
 
-    const cabinetSelect =
-        document.getElementById(
-            "cabinetSelect"
-        );
+    border-radius: 9px;
 
-    if (!cabinetSelect) {
-        return;
-    }
+    padding: 8px;
 
-    const cabinet =
-        cabinetSelect.value;
+    display: flex;
 
-    if (isCabinetRegistered(cabinet)) {
+    align-items: center;
 
-        showToast(
-            `Cabinet ${cabinet} đã có người đăng ký`,
-            "error"
-        );
+    gap: 13px;
 
-        syncCabinetAvailability();
-
-        return;
-
-    }
-
-    document.getElementById(
-        "modalCabinet"
-    ).textContent =
-        cabinet;
-
-
-    const cccdInput =
-        document.getElementById("cancuoccongdanInput");
-
-    const cccdValue =
-        cccdInput ? cccdInput.value.trim() : "";
-    const ownerValue =
-        document.getElementById("ownerInput")?.value.trim() || "";
-
-    document.getElementById(
-        "modalUID"
-    ).textContent =
-        generateUID(ownerValue, cccdValue);
-
-
-    document.getElementById(
-        "ownerInput"
-    ).value = "";
-
-document.getElementById(
-        "cancuoccongdanInput"
-    ).value = "";
-
-    document.getElementById(
-        "phoneInput"
-    ).value = "";
-
-    document.getElementById(
-        "userPinInput"
-    ).value = "";
-
-
-    openModal(
-        registerModal
-    );
-
+    box-shadow:
+        0 3px 8px rgba(55,94,110,.14);
 }
 
 
 /* =====================================================
-   REGISTER - SAVE
+   CABINET IMAGE
 ===================================================== */
 
-document.getElementById(
-    "registerSaveBtn"
-)?.addEventListener(
-    "click",
-    function () {
+.cabinet-image {
 
-        const owner =
-            document.getElementById(
-                "ownerInput"
-            ).value.trim();
-        const cancuoccongdan =
-            document.getElementById(
-                "cancuoccongdanInput"
-            ).value.trim();
+    width: 52px;
 
-        const phone =
-            document.getElementById(
-                "phoneInput"
-            ).value.trim();
+    height: 70px;
 
-        const userPin =
-            document.getElementById(
-                "userPinInput"
-            ).value.trim();
+    border-radius: 5px;
 
-        const cabinet =
-            document.getElementById(
-                "cabinetSelect"
-            )?.value;
-
-
-        if (cabinet && isCabinetRegistered(cabinet)) {
-
-            showToast(
-                `Cabinet ${cabinet} đã có người đăng ký`,
-                "error"
-            );
-
-            syncCabinetAvailability();
-
-            return;
-
-        }
-
-
-        if (!owner) {
-
-            alert(
-                "Vui lòng nhập Owner."
-            );
-
-            return;
-
-        }
-        if (!cancuoccongdan) {
-
-            alert(
-                "Vui lòng nhập Căn cước công dân."
-            );
-
-            return;
-
-        }
-
-        if (iscancuoccongdanRegistered(cancuoccongdan)) {
-
-            showToast(
-                "Căn cước công dân này đã đăng ký tủ",
-                "error"
-            );
-
-            return;
-
-        }
-
-        if (!phone) {
-
-            alert(
-                "Vui lòng nhập Phone."
-            );
-
-            return;
-
-        }
-
-        if (!/^\d{4,10}$/.test(userPin)) {
-
-            alert(
-                "PIN người dùng phải gồm 4-10 chữ số."
-            );
-
-            return;
-
-        }
-
-
-        closeModal(
-            registerModal
+    background:
+        linear-gradient(
+            180deg,
+            #ffb0ac,
+            #ee4548
         );
 
+    display: flex;
 
-        /*
-            Đăng ký cần xác nhận Admin.
-        */
+    align-items: center;
 
-        requireAdmin(
-            "register"
+    justify-content: center;
+
+    transition:
+        background .3s ease,
+        box-shadow .3s ease;
+}
+
+
+/* OPEN = GREEN */
+
+.cabinet-image.open {
+
+    background:
+        linear-gradient(
+            180deg,
+            #79dca9,
+            #16a36a
         );
 
-    }
-);
+    box-shadow:
+        0 3px 8px
+        rgba(22,163,106,.25);
+}
+
+
+.cabinet-door {
+
+    width: 42px;
+
+    height: 61px;
+
+    border-radius: 4px;
+
+    position: relative;
+
+    border:
+        1px solid
+        rgba(255,255,255,.35);
+}
+
+
+.handle {
+
+    position: absolute;
+
+    right: 3px;
+
+    top: 24px;
+
+    width: 3px;
+
+    height: 20px;
+
+    border-radius: 4px;
+
+    background: #ffffff;
+
+    opacity: .9;
+}
 
 
 /* =====================================================
-   REGISTER - FINISH
+   CABINET INFO
 ===================================================== */
 
-async function finishRegister() {
+.cabinet-info {
 
-    const cabinet =
-        document.getElementById(
-            "modalCabinet"
-        ).textContent;
+    flex: 1;
+}
 
 
-    const owner =
-        document.getElementById(
-            "ownerInput"
-        ).value.trim();
-    const cancuoccongdan =
-        document.getElementById(
-            "cancuoccongdanInput"
-        ).value.trim();
+.cabinet-info h2 {
 
-    const phone =
-        document.getElementById(
-            "phoneInput"
-        ).value.trim();
+    font-size: 15px;
 
-    const userPin =
-        document.getElementById(
-            "userPinInput"
-        ).value.trim();
+    color: #263f53;
+
+    margin-bottom: 5px;
+}
 
 
-    const uid =
-        generateUID(owner, cancuoccongdan);
+.status {
 
-    document.getElementById(
-        "modalUID"
-    ).textContent = uid;
+    display: flex;
+
+    align-items: center;
+
+    gap: 5px;
+
+    font-size: 11px;
+
+    font-weight: 700;
+
+    color: #354858;
+}
 
 
-    if (iscancuoccongdanRegistered(cancuoccongdan)) {
+.status-dot {
 
-        showToast(
-            "Căn cước công dân này đã đăng ký tủ",
-            "error"
-        );
+    width: 7px;
 
-        return;
+    height: 7px;
 
+    border-radius: 50%;
+
+    background: #e53935;
+
+    transition:
+        background .3s ease;
+}
+
+
+.status-dot.open {
+
+    background: #16a36a;
+}
+
+
+/* =====================================================
+   SWITCH
+===================================================== */
+
+.switch {
+
+    position: relative;
+
+    width: 38px;
+
+    height: 21px;
+
+    margin-right: 8px;
+}
+
+
+.switch input {
+
+    display: none;
+}
+
+
+.slider {
+
+    position: absolute;
+
+    inset: 0;
+
+    background: #d7e6eb;
+
+    border-radius: 20px;
+
+    cursor: pointer;
+
+    transition: .3s;
+}
+
+
+.slider::before {
+
+    content: "";
+
+    position: absolute;
+
+    width: 17px;
+
+    height: 17px;
+
+    left: 2px;
+
+    top: 2px;
+
+    border-radius: 50%;
+
+    background: #ffffff;
+
+    box-shadow:
+        0 1px 3px
+        rgba(0,0,0,.2);
+
+    transition: .3s;
+}
+
+
+.switch input:checked + .slider {
+
+    background: #169486;
+}
+
+
+.switch input:checked + .slider::before {
+
+    transform:
+        translateX(17px);
+}
+
+
+/* =====================================================
+   PANEL
+===================================================== */
+
+.panel {
+
+    background: #ffffff;
+
+    border-radius: 8px;
+
+    padding: 9px;
+
+    margin-bottom: 10px;
+
+    box-shadow:
+        0 2px 7px
+        rgba(50,91,108,.10);
+}
+
+
+.panel h3 {
+
+    color: #304c5b;
+
+    font-size: 12px;
+
+    margin-bottom: 8px;
+}
+
+
+.register-row {
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 8px;
+}
+
+
+/* =====================================================
+   INPUT / SELECT
+===================================================== */
+
+select,
+input {
+
+    height: 29px;
+
+    padding: 0 9px;
+
+    border:
+        1px solid #cedde4;
+
+    border-radius: 5px;
+
+    background: #ffffff;
+
+    color: #344856;
+
+    font-size: 11px;
+
+    outline: none;
+}
+
+
+select:focus,
+input:focus {
+
+    border-color: #529eb1;
+}
+
+
+/* =====================================================
+   MAIN BUTTONS
+===================================================== */
+
+.register-btn,
+.history-btn,
+.save-btn,
+.cancel-btn,
+.delete-btn {
+
+    height: 30px;
+
+    padding: 0 13px;
+
+    border-radius: 7px;
+
+    font-size: 10px;
+
+    cursor: pointer;
+}
+
+
+.register-btn,
+.history-btn,
+.cancel-btn {
+
+    border:
+        1px solid #d8e0e3;
+
+    background: #eef4f6;
+
+    color: #3a5865;
+}
+
+
+.register-btn:hover,
+.history-btn:hover,
+.cancel-btn:hover {
+
+    background: #dcecef;
+}
+
+
+.save-btn {
+
+    border: none;
+
+    background: #2d6174;
+
+    color: #ffffff;
+
+    box-shadow:
+        0 3px 7px
+        rgba(45,97,116,.25);
+}
+
+
+.save-btn:hover {
+
+    background: #245466;
+}
+
+
+.delete-btn {
+
+    border: none;
+
+    background: #e55353;
+
+    color: #ffffff;
+}
+
+
+.delete-btn:hover {
+
+    background: #cb3f3f;
+}
+
+
+/* =====================================================
+   TABLE
+===================================================== */
+
+.table-wrapper {
+
+    width: 100%;
+
+    overflow-x: auto;
+}
+
+
+table {
+
+    width: 100%;
+
+    table-layout: fixed;
+
+    border-collapse: separate;
+
+    border-spacing: 0;
+
+    overflow: hidden;
+
+    border-radius: 8px;
+
+    font-size: 10px;
+}
+
+
+thead {
+
+    background: #d9eafb;
+}
+
+
+th {
+
+    padding: 7px 5px;
+
+    text-align: center;
+
+    white-space: nowrap;
+
+    font-weight: 700;
+}
+
+
+td {
+
+    padding: 7px 5px;
+
+    text-align: center;
+
+    color: #566a73;
+
+    border-bottom:
+        1px solid #edf2f4;
+
+    word-break: break-word;
+
+    overflow-wrap: anywhere;
+}
+
+
+tbody tr:last-child td {
+
+    border-bottom: none;
+}
+
+
+.empty {
+
+    padding: 10px;
+
+    color: #9ba7ab;
+
+    font-style: italic;
+}
+
+
+/* =====================================================
+   TABLE ACTIONS
+===================================================== */
+
+.table-btn {
+
+    border: none;
+
+    cursor: pointer;
+
+    border-radius: 5px;
+
+    padding: 5px 7px;
+
+    margin: 1px;
+
+    font-size: 9px;
+}
+
+
+.edit-btn {
+
+    background: #e7f2f7;
+
+    color: #386476;
+}
+
+
+.renew-btn {
+
+    background: #eaf6ed;
+
+    color: #298153;
+}
+
+
+.pin-btn {
+
+    background: #fff3df;
+
+    color: #a06b15;
+}
+
+
+.delete-table-btn {
+
+    background: #ffebeb;
+
+    color: #c63d3d;
+}
+
+
+/* =====================================================
+   HISTORY
+===================================================== */
+
+.history-filter {
+
+    display: flex;
+
+    align-items: center;
+
+    gap: 7px;
+
+    margin-bottom: 7px;
+}
+
+.history-export {
+
+    display: flex;
+
+    align-items: center;
+
+    flex-wrap: wrap;
+
+    gap: 7px;
+
+    margin-bottom: 8px;
+}
+
+.history-export input[type="number"] {
+
+    width: 90px;
+
+}
+
+
+.history-description {
+
+    color: #9ca8ad;
+
+    font-size: 9px;
+
+    margin-bottom: 5px;
+}
+
+
+/* =====================================================
+   MODAL
+===================================================== */
+
+.modal-overlay {
+
+    position: fixed;
+
+    inset: 0;
+
+    z-index: 9999;
+
+    display: none;
+
+    align-items: center;
+
+    justify-content: center;
+
+    padding: 20px;
+
+    background:
+        rgba(19,37,50,.62);
+}
+
+
+.modal-overlay.show {
+
+    display: flex;
+}
+
+
+.modal {
+
+    width: 100%;
+
+    max-width: 420px;
+
+    background: #ffffff;
+
+    border-radius: 13px;
+
+    padding: 18px 20px 16px;
+
+    box-shadow:
+        0 15px 45px
+        rgba(0,0,0,.30);
+
+    animation:
+        modalShow .2s ease;
+}
+
+
+.small-modal {
+
+    max-width: 320px;
+}
+
+
+@keyframes modalShow {
+
+    from {
+
+        opacity: 0;
+
+        transform:
+            translateY(-10px)
+            scale(.97);
     }
 
 
-    const now =
-        new Date();
+    to {
 
+        opacity: 1;
 
-    const expiration =
-        new Date(now);
-
-
-    expiration.setMonth(
-        expiration.getMonth() + 1
-    );
-
-
-    const hashedUserPin =
-        await hashAdminPassword(userPin);
-
-    const card = {
-
-        id:
-            Date.now(),
-
-        cabinet,
-
-        owner,
-        cancuoccongdan,
-        phone,
-
-        uid,
-
-        pin:
-            hashedUserPin,
-
-        signupDate:
-            formatDate(now),
-
-        expirationDate:
-            formatDate(expiration),
-
-        personalData:
-            generatePersonalData(owner, cancuoccongdan)
-
-    };
-
-
-    try {
-
-        const firestoreData = {
-            cabinet,
-            owner,
-            expirationDate: card.expirationDate,
-            cancuoccongdan,
-            personalData: card.personalData,
-            phone,
-            pin: card.pin,
-            signupDate: card.signupDate
-        };
-
-        await setDoc(
-            doc(
-                db,
-                "registeredCabinets",
-                uid
-            ),
-            firestoreData
-        );
-
-        card.firestoreId = uid;
-        registeredCards.push(card);
-
-    } catch (error) {
-
-        showFirestoreError("Đăng ký", error);
-        return;
-
+        transform:
+            translateY(0)
+            scale(1);
     }
-
-
-    addHistory(
-        cabinet,
-        "REGISTER",
-        "SUCCESS",
-        "ADMIN",
-        ""
-    );
-
-    syncCabinetAvailability();
-
-    renderCards();
-
-    renderHistory();
-
-
-    showToast(
-        "Đăng ký Cabinet thành công"
-    );
 
 }
 
 
 /* =====================================================
-   RENDER CARDS
+   MODAL ICON
 ===================================================== */
 
-function getCabinetSortNumber(cabinetName) {
+.modal-icon {
 
-    const match =
-        String(cabinetName).match(/(\d+)/);
+    width: 43px;
 
-    return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+    height: 43px;
 
+    margin:
+        0 auto 8px;
+
+    display: flex;
+
+    align-items: center;
+
+    justify-content: center;
+
+    border-radius: 10px;
+
+    background: #fff5dc;
+
+    font-size: 23px;
 }
 
 
-function renderCards() {
+.lock-icon {
 
-    const tbody =
-        document.getElementById(
-            "registeredTableBody"
-        );
-
-
-    if (!tbody) {
-        return;
-    }
-
-
-    tbody.innerHTML = "";
-
-
-    if (
-        registeredCards.length === 0
-    ) {
-
-        tbody.innerHTML = `
-
-            <tr>
-
-                <td
-                    colspan="10"
-                    class="empty"
-                >
-                    Không có thẻ nào trong hệ thống.
-                </td>
-
-            </tr>
-
-        `;
-
-
-        return;
-
-    }
-
-
-    const sortedCards = [...registeredCards].sort(
-        (a, b) =>
-            getCabinetSortNumber(a.cabinet) -
-            getCabinetSortNumber(b.cabinet)
-    );
-
-
-    sortedCards.forEach(
-        (card, index) => {
-
-            const maskedCccd = "---";
-            const maskedPhone = "---";
-            const maskedUid = "---";
-            const maskedPin = "---";
-            const maskedPersonalData = "---";
-
-            const row =
-                document.createElement(
-                    "tr"
-                );
-
-
-            row.innerHTML = `
-
-                <td>
-                    ${escapeHTML(
-                        card.cabinet
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        maskedCccd
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        card.owner
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        maskedPhone
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        maskedUid
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        maskedPin
-                    )}
-                </td>
-
-                <td>
-                    ${card.signupDate}
-                </td>
-
-                <td>
-                    ${card.expirationDate}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        maskedPersonalData
-                    )}
-                </td>
-
-                <td>
-
-                    <button
-                        class="table-btn edit-btn"
-                        data-action="edit"
-                        data-index="${index}"
-                    >
-                        Edit
-                    </button>
-
-
-                    <button
-                        class="table-btn renew-btn"
-                        data-action="renew"
-                        data-index="${index}"
-                    >
-                        Gia hạn
-                    </button>
-
-
-                    <button
-                        class="table-btn pin-btn"
-                        data-action="pin"
-                        data-index="${index}"
-                    >
-                        PIN
-                    </button>
-
-                </td>
-
-
-                <td>
-
-                    <button
-                        class="table-btn delete-table-btn"
-                        data-action="delete"
-                        data-index="${index}"
-                    >
-                        Delete
-                    </button>
-
-                </td>
-
-            `;
-
-
-            tbody.appendChild(
-                row
-            );
-
-        }
-    );
-
+    background: #fff3d8;
 }
 
 
 /* =====================================================
-   ESCAPE HTML
+   MODAL TITLE
 ===================================================== */
 
-function escapeHTML(value) {
+.modal h2 {
 
-    return String(value)
-        .replaceAll(
-            "&",
-            "&amp;"
-        )
-        .replaceAll(
-            "<",
-            "&lt;"
-        )
-        .replaceAll(
-            ">",
-            "&gt;"
-        )
-        .replaceAll(
-            '"',
-            "&quot;"
-        )
-        .replaceAll(
-            "'",
-            "&#039;"
-        );
+    text-align: center;
 
+    color: #263b47;
+
+    font-size: 15px;
+
+    margin-bottom: 4px;
 }
 
 
-document.getElementById(
-    "registeredTableBody"
-)?.addEventListener(
-    "click",
-    event => {
+.modal-subtitle {
 
-        const button =
-            event.target.closest("button[data-action]");
+    text-align: center;
 
-        if (!button) {
-            return;
-        }
+    color: #9aa7ad;
 
-        const index =
-            Number(button.dataset.index);
+    font-size: 10px;
 
-        switch (button.dataset.action) {
-
-            case "edit":
-                editCard(index);
-                break;
-
-            case "renew":
-                renewCard(index);
-                break;
-
-            case "pin":
-                updatePin(index);
-                break;
-
-            case "delete":
-                deleteCard(index);
-                break;
-
-            default:
-                break;
-
-        }
-
-    }
-);
-
-
-/* =====================================================
-   EDIT
-===================================================== */
-
-function editCard(index) {
-
-    const card =
-        registeredCards[index];
-
-
-    if (!card) {
-        return;
-    }
-
-
-    selectedCardIndex =
-        index;
-
-
-    requireAdmin(
-        "edit",
-        index
-    );
-
+    margin-bottom: 12px;
 }
 
 
 /* =====================================================
-   EDIT - SAVE
+   UID
 ===================================================== */
 
-document.getElementById(
-    "saveEditBtn"
-)?.addEventListener(
-    "click",
-    async function () {
+.cabinet-uid {
 
-        const owner =
-            document.getElementById(
-                "editOwner"
-            ).value.trim();
-        const cancuoccongdan =
-            document.getElementById(
-                "editcancuoccongdan"
-            ).value.trim();
+    display: flex;
 
-        const phone =
-            document.getElementById(
-                "editPhone"
-            ).value.trim();
+    flex-direction: column;
+
+    gap: 5px;
+
+    color: #4e626c;
+
+    font-size: 10px;
+
+    margin-bottom: 12px;
+}
 
 
-        if (!owner || !cancuoccongdan || !phone) {
+.uid-text {
 
-            alert(
-                "Owner, CCCD và Phone không được để trống."
-            );
+    word-break: break-all;
 
-            return;
-
-        }
-
-
-        closeModal(
-            editModal
-        );
-
-
-        await finishEdit();
-
-    }
-);
-
-
-/* =====================================================
-   EDIT - FINISH
-===================================================== */
-
-async function finishEdit() {
-
-    const card =
-        registeredCards[
-            selectedCardIndex
-        ];
-
-
-    if (!card) {
-        return;
-    }
-
-
-    const owner =
-        document.getElementById(
-            "editOwner"
-        ).value.trim();
-    const cancuoccongdan =
-        document.getElementById(
-            "editcancuoccongdan"
-        ).value.trim();
-    const phone =
-        document.getElementById(
-            "editPhone"
-        ).value.trim();
-
-    const personalData =
-        document.getElementById(
-            "editPersonalData"
-        ).value.trim();
-
-    try {
-
-        await updateDoc(
-            doc(db, "registeredCabinets", card.firestoreId),
-            {
-                owner,
-                cancuoccongdan,
-                phone,
-                personalData
-            }
-        );
-
-    } catch (error) {
-
-        showFirestoreError("Cập nhật thông tin", error);
-        return;
-
-    }
-
-    card.owner = owner;
-    card.cancuoccongdan = cancuoccongdan;
-    card.phone = phone;
-    card.personalData = personalData;
-
-
-    addHistory(
-        card.cabinet,
-        "EDIT",
-        "SUCCESS",
-        "ADMIN",
-        " "
-    );
-
-
-    renderCards();
-
-    renderHistory();
-
-
-    showToast(
-        "Đã cập nhật thông tin"
-    );
-
+    color: #27576b;
 }
 
 
 /* =====================================================
-   RENEW
+   FORM
 ===================================================== */
 
-function renewCard(index) {
+.form-group {
 
-    const card =
-        registeredCards[index];
+    display: flex;
+
+    flex-direction: column;
+
+    gap: 5px;
+
+    margin-bottom: 10px;
+}
+
+.form-group label {
+
+    color: #283d47;
+
+    font-size: 11px;
+
+    font-weight: 700;
+}
+
+.form-group input,
+.form-group select {
+
+    width: 100%;
+
+    height: 32px;
+
+    padding: 0 10px;
+
+    border:
+        1px solid #d6dfe3;
+
+    border-radius: 7px;
+}
 
 
-    if (!card) {
-        return;
-    }
+.form-group label {
+
+    color: #283d47;
+
+    font-size: 11px;
+
+    font-weight: 700;
+}
 
 
-    selectedCardIndex =
-        index;
+.form-group input,
+.form-group select {
 
+    width: 100%;
 
-    document.getElementById(
-        "renewMonth"
-    ).value =
-        "1";
+    height: 32px;
 
+    padding: 0 10px;
 
-    openModal(
-        renewModal
-    );
+    border:
+        1px solid #d6dfe3;
 
+    border-radius: 7px;
 }
 
 
 /* =====================================================
-   RENEW - CONFIRM
+   MODAL NOTE
 ===================================================== */
 
-document.getElementById(
-    "renewConfirmBtn"
-)?.addEventListener(
-    "click",
-    function () {
+.modal-note {
 
-        closeModal(
-            renewModal
-        );
+    color: #9aa5aa;
 
+    font-size: 9px;
 
-        requireAdmin(
-            "renew",
-            selectedCardIndex
-        );
-
-    }
-);
-
-
-/* =====================================================
-   RENEW - FINISH
-===================================================== */
-
-async function finishRenew() {
-
-    const card =
-        registeredCards[
-            selectedCardIndex
-        ];
-
-
-    if (!card) {
-        return;
-    }
-
-
-    const months =
-        Number(
-            document.getElementById(
-                "renewMonth"
-            ).value
-        );
-
-
-    const parts =
-        card.expirationDate.split(
-            "/"
-        );
-
-
-    const expiration =
-        new Date(
-            Number(parts[2]),
-            Number(parts[1]) - 1,
-            Number(parts[0])
-        );
-
-
-    expiration.setMonth(
-        expiration.getMonth() + months
-    );
-
-
-    const expirationDate =
-        formatDate(
-            expiration
-        );
-
-    try {
-
-        await updateDoc(
-            doc(db, "registeredCabinets", card.firestoreId),
-            { expirationDate }
-        );
-
-    } catch (error) {
-
-        showFirestoreError("Gia hạn", error);
-        return;
-
-    }
-
-    card.expirationDate = expirationDate;
-
-
-    addHistory(
-        card.cabinet,
-        "RENEW",
-        "SUCCESS",
-        "ADMIN",
-        `Gia hạn ${months} tháng`
-    );
-
-
-    renderCards();
-
-    renderHistory();
-
-
-    showToast(
-        `Đã gia hạn ${months} tháng`
-    );
-
+    margin:
+        2px 0 13px;
 }
 
 
 /* =====================================================
-   UPDATE PIN
+   ERROR
 ===================================================== */
 
-function updatePin(index) {
+.error-message {
 
-    const card =
-        registeredCards[index];
+    display: none;
 
+    text-align: center;
 
-    if (!card) {
-        return;
-    }
+    color: #db4141;
 
+    font-size: 9px;
 
-    selectedCardIndex =
-        index;
-
-
-    document.getElementById(
-        "newPinInput"
-    ).value = "";
+    margin:
+        -3px 0 10px;
+}
 
 
-    document.getElementById(
-        "confirmNewPinInput"
-    ).value = "";
+.error-message.show {
 
-
-    document.getElementById(
-        "newPinError"
-    ).classList.remove(
-        "show"
-    );
-
-
-    openModal(
-        updatePinModal
-    );
-
+    display: block;
 }
 
 
 /* =====================================================
-   UPDATE PIN - CHECK
+   MODAL BUTTONS
 ===================================================== */
 
-document.getElementById(
-    "updatePinBtn"
-)?.addEventListener(
-    "click",
-    function () {
+.modal-buttons {
 
-        const newPin =
-            document.getElementById(
-                "newPinInput"
-            ).value.trim();
+    display: flex;
 
+    justify-content: center;
 
-        const confirmPin =
-            document.getElementById(
-                "confirmNewPinInput"
-            ).value.trim();
-
-
-        const error =
-            document.getElementById(
-                "newPinError"
-            );
-
-
-        if (
-            !/^\d{4,10}$/.test(
-                newPin
-            )
-        ) {
-
-            error.textContent =
-                "PIN phải gồm 4-10 chữ số.";
-
-
-            error.classList.add(
-                "show"
-            );
-
-
-            return;
-
-        }
-
-
-        if (
-            newPin !== confirmPin
-        ) {
-
-            error.textContent =
-                "PIN xác nhận không giống nhau.";
-
-
-            error.classList.add(
-                "show"
-            );
-
-
-            return;
-
-        }
-
-
-        error.classList.remove(
-            "show"
-        );
-
-
-        closeModal(
-            updatePinModal
-        );
-
-
-        requireAdmin(
-            "pin",
-            selectedCardIndex
-        );
-
-    }
-);
-
-
-/* =====================================================
-   UPDATE PIN - FINISH
-===================================================== */
-
-async function finishUpdatePin() {
-
-    const card =
-        registeredCards[
-            selectedCardIndex
-        ];
-
-
-    if (!card) {
-        return;
-    }
-
-
-    const pin =
-        document.getElementById(
-            "newPinInput"
-        ).value.trim();
-
-    try {
-
-        const hashedPin =
-            await hashAdminPassword(pin);
-
-        await updateDoc(
-            doc(db, "registeredCabinets", card.firestoreId),
-            { pin: hashedPin }
-        );
-
-        card.pin = hashedPin;
-
-    } catch (error) {
-
-        showFirestoreError("Đổi PIN", error);
-        return;
-
-    }
-
-    addHistory(
-        card.cabinet,
-        "UPDATE PIN",
-        "SUCCESS",
-        "ADMIN",
-        " "
-    );
-
-
-    renderCards();
-
-    renderHistory();
-
-
-    showToast(
-        "Cập nhật PIN thành công"
-    );
-
+    gap: 8px;
 }
 
 
@@ -2426,924 +1115,135 @@ async function finishUpdatePin() {
    DELETE
 ===================================================== */
 
-function deleteCard(index) {
+.delete-info {
 
-    const card =
-        registeredCards[index];
+    text-align: center;
 
+    background: #f8fafb;
 
-    if (!card) {
-        return;
-    }
+    padding: 10px;
 
+    border-radius: 7px;
 
-    selectedCardIndex =
-        index;
+    font-size: 10px;
 
-
-    document.getElementById(
-        "deleteCabinetName"
-    ).textContent =
-        `${card.cabinet} - ${card.owner}`;
-
-
-    openModal(
-        deleteModal
-    );
-
+    margin-bottom: 15px;
 }
 
 
 /* =====================================================
-   DELETE - CONFIRM
+   TOAST
 ===================================================== */
 
-document.getElementById(
-    "confirmDeleteBtn"
-)?.addEventListener(
-    "click",
-    function () {
+.toast {
 
-        closeModal(
-            deleteModal
-        );
+    position: fixed;
 
+    right: 25px;
 
-        requireAdmin(
-            "delete",
-            selectedCardIndex
-        );
+    bottom: 25px;
 
-    }
-);
+    z-index: 10000;
 
+    background: #2c6877;
 
-/* =====================================================
-   DELETE - FINISH
-===================================================== */
+    color: #ffffff;
 
-async function finishDelete() {
+    padding: 11px 16px;
 
-    const card =
-        registeredCards[
-            selectedCardIndex
-        ];
+    border-radius: 8px;
 
+    font-size: 11px;
 
-    if (!card) {
-        return;
-    }
+    opacity: 0;
+
+    pointer-events: none;
+
+    transform:
+        translateY(10px);
+
+    transition: .25s;
+}
 
 
-    try {
+.toast.show {
 
-        await deleteDoc(
-            doc(db, "registeredCabinets", card.firestoreId)
-        );
+    opacity: 1;
 
-    } catch (error) {
-
-        showFirestoreError("Xóa đăng ký", error);
-        return;
-
-    }
-
-    registeredCards.splice(
-        selectedCardIndex,
-        1
-    );
-
-    syncCabinetAvailability();
-
-    renderCards();
-
-    renderHistory();
+    transform:
+        translateY(0);
+}
 
 
-    showToast(
-        "Đã xóa đăng ký Cabinet"
-    );
+.toast.error {
 
+    background: #c84747;
 }
 
 
 /* =====================================================
-   CABINET SWITCH 1
-   KHÔNG CẦN ADMIN PIN
+   FOOTER
 ===================================================== */
 
-function publishCabinetCommand(command) {
+footer {
 
-    if (!mqttClient || !mqttClient.connected) {
-        console.warn("HiveMQ chưa kết nối, không gửi được", command);
-        return;
-    }
+    text-align: center;
 
+    color: #78909c;
 
-    mqttClient.publish(
-        MQTT_CONFIG.topic,
-        command,
-        { qos: 0 },
-        error => {
+    font-size: 9px;
 
-            if (error) {
-                console.error("Không thể gửi lệnh MQTT:", error);
-            }
-
-        }
-    );
-
-}
-
-
-function updateCabinetDisplay(cabinetNumber, isOpen) {
-    const statusText =
-        document.getElementById(`statusText${cabinetNumber}`);
-
-    const statusDot =
-        document.getElementById(`statusDot${cabinetNumber}`);
-
-    const cabinetImage =
-        document.getElementById(`cabinetImage${cabinetNumber}`);
-
-
-    if (
-        !statusText ||
-        !statusDot ||
-        !cabinetImage
-    ) {
-        return;
-    }
-
-
-    statusText.textContent = isOpen ? "OPEN" : "CLOSED";
-    statusDot.classList.toggle("open", isOpen);
-    cabinetImage.classList.toggle("open", isOpen);
-
-}
-
-
-function updateCabinetSwitch(cabinetNumber, isOpen) {
-
-    const switchElement =
-        document.getElementById(`switch${cabinetNumber}`);
-
-    if (switchElement) {
-        switchElement.checked = isOpen;
-    }
-
-}
-
-
-function handleCabinetStatus(message) {
-
-    const status = message.trim().toUpperCase();
-    const match = status.match(/^(?:TU([12])(OPEN|CLOSED|CLOSE)|(OPEN|CLOSED|CLOSE)([12]))$/);
-
-    if (!match) {
-        return;
-    }
-
-    const cabinetNumber = Number(match[1] || match[4]);
-    const state = match[2] || match[3];
-
-    const isOpen = state === "OPEN";
-
-    return { cabinetNumber, isOpen };
-
-}
-
-
-function connectToHiveMQ() {
-
-    if (!window.mqtt) {
-        console.error("Không tìm thấy thư viện MQTT");
-        return;
-    }
-
-
-    mqttClient = window.mqtt.connect(
-        `wss://${MQTT_CONFIG.host}:${MQTT_CONFIG.port}${MQTT_CONFIG.path}`,
-        {
-            clientId: `smart-cabinet-${Date.now()}`,
-            username: MQTT_CONFIG.username,
-            password: MQTT_CONFIG.password,
-            reconnectPeriod: 5000,
-            clean: true
-        }
-    );
-
-
-    mqttClient.on("connect", () => {
-        const topics = [
-            MQTT_CONFIG.statusTopic,
-            MQTT_CONFIG.relayStatusTopic
-        ];
-
-        mqttClient.subscribe(topics, error => {
-            if (error) {
-                console.error("Không thể đăng ký nhận trạng thái MQTT:", error);
-                return;
-            }
-
-            console.log("Đã kết nối HiveMQ và nhận dữ liệu từ:", topics);
-        });
-    });
-
-
-    mqttClient.on("message", (topic, payload) => {
-        if (
-            topic !== MQTT_CONFIG.statusTopic &&
-            topic !== MQTT_CONFIG.relayStatusTopic
-        ) {
-            return;
-        }
-
-        const message = typeof payload === "string"
-            ? payload
-            : new TextDecoder().decode(payload);
-        const status = handleCabinetStatus(message);
-
-        if (!status) {
-            return;
-        }
-
-        if (topic === MQTT_CONFIG.statusTopic) {
-            updateCabinetDisplay(status.cabinetNumber, status.isOpen);
-        } else {
-            updateCabinetSwitch(status.cabinetNumber, status.isOpen);
-        }
-    });
-
-
-    mqttClient.on("error", error => {
-        console.error("Lỗi HiveMQ:", error);
-    });
-
-}
-
-/* =====================================================
-   CABINET TOGGLE
-===================================================== */
-
-function finishToggle() {
-
-    const switchElement = document.getElementById(
-        `switch${selectedCabinet}`
-    );
-
-
-    if (!switchElement) {
-        return;
-    }
-
-
-    const isOpen = switchElement.checked;
-    const action = isOpen ? "OPEN" : "CLOSE";
-    const command = `${action}${selectedCabinet}`;
-
-
-    publishCabinetCommand(command);
-
-
-    addHistory(
-        `Cabinet ${selectedCabinet}`,
-        action,
-        "SUCCESS",
-        "ADMIN",
-        ""
-    );
-
-
-    showToast(
-        `Cabinet ${selectedCabinet} đã ${isOpen ? "mở" : "đóng"}`
-    );
-
-
-    renderHistory();
-
+    padding-bottom: 9px;
 }
 
 
 /* =====================================================
-   ADD HISTORY
+   RESPONSIVE
 ===================================================== */
 
-function addHistory(
-    cabinet,
-    action,
-    result,
-    source,
-    detail
-) {
+@media (max-width: 850px) {
 
-    const now =
-        new Date();
+    .cabinet-list {
+
+        width: 100%;
+
+        gap: 12px;
+    }
 
 
-    const historyItem = {
-        time:
-            formatTime(now),
+    .project-banner h1 {
 
-        date:
-            getTodayInputDate(),
-
-        cabinet,
-
-        action,
-
-        result,
-
-        source,
-
-        detail
-
-    };
-
-
-    const historyReference =
-        doc(historyCollection);
-
-
-    historyData.unshift({
-        firestoreId: historyReference.id,
-        ...historyItem
-    });
-
-
-    const writePromise = setDoc(
-        historyReference,
-        historyItem
-    );
-
-    pendingHistoryWrites.set(
-        historyReference.id,
-        writePromise
-    );
-
-    writePromise.catch(
-        error => {
-            console.error("Không thể lưu lịch sử:", error);
-        }
-    ).finally(
-        () => {
-            pendingHistoryWrites.delete(historyReference.id);
-        }
-    );
-
-}
-
-
-async function loadHistory() {
-
-    try {
-
-        const snapshot =
-            await getDocs(historyCollection);
-
-
-        historyData = snapshot.docs
-            .map(
-                documentSnapshot => {
-                    const data = documentSnapshot.data();
-                    const legacyFields = [
-                        "firestoreId",
-                        "id",
-                        "createdAt"
-                    ];
-
-                    if (legacyFields.some(field => Object.hasOwn(data, field))) {
-                        updateDoc(
-                            documentSnapshot.ref,
-                            Object.fromEntries(
-                                legacyFields.map(field => [field, deleteField()])
-                            )
-                        ).catch(error => {
-                            console.error("Không thể xóa field lịch sử cũ:", error);
-                        });
-                    }
-
-                    return {
-                        ...data,
-                        firestoreId: documentSnapshot.id
-                    };
-                }
-            )
-            .sort(
-                (firstItem, secondItem) => {
-                    const firstTimestamp =
-                        Date.parse(`${firstItem.date || ""}T${firstItem.time || "00:00:00"}`) ||
-                        Date.parse(firstItem.createdAt || "") ||
-                        0;
-                    const secondTimestamp =
-                        Date.parse(`${secondItem.date || ""}T${secondItem.time || "00:00:00"}`) ||
-                        Date.parse(secondItem.createdAt || "") ||
-                        0;
-
-                    return secondTimestamp - firstTimestamp;
-                }
-            );
-
-
-        renderHistory();
-
-    } catch (error) {
-
-        console.error("Không thể tải lịch sử:", error);
-        showToast(
-            "Không thể tải lịch sử từ Firestore",
-            "error"
-        );
-
+        font-size: 17px;
     }
 
 }
 
 
-async function finishDeleteHistory() {
+@media (max-width: 600px) {
 
-    const historyId = selectedHistoryId;
+    .header-title {
 
-
-    if (!historyId) {
-        return;
+        display: none;
     }
 
 
-    try {
+    .cabinet-list {
 
-        await pendingHistoryWrites.get(historyId);
+        grid-template-columns: 1fr;
+    }
 
-        await deleteDoc(
-            doc(db, "history", historyId)
-        );
 
-        historyData = historyData.filter(
-            item => item.firestoreId !== historyId
-        );
+    .project-banner h1 {
 
-        renderHistory();
-        showToast("Đã xóa lịch sử");
+        font-size: 14px;
+    }
 
-    } catch (error) {
 
-        console.error("Không thể xóa lịch sử:", error);
-        showToast("Xóa lịch sử thất bại", "error");
+    .register-row,
+    .history-filter,
+    .history-export {
 
-    } finally {
-
-        if (selectedHistoryId === historyId) {
-            selectedHistoryId = null;
-        }
-
+        flex-wrap: wrap;
     }
 
 }
-
-
-/* =====================================================
-   RENDER HISTORY
-===================================================== */
-
-function renderHistory() {
-
-    const tbody =
-        document.getElementById(
-            "historyTableBody"
-        );
-
-
-    if (!tbody) {
-        return;
-    }
-
-
-    const cabinetFilter =
-        document.getElementById(
-            "historyCabinet"
-        )?.value ||
-        "all";
-
-
-    const dateFilter =
-        document.getElementById(
-            "historyDate"
-        )?.value ||
-        getTodayInputDate();
-
-
-    const filtered =
-        historyData.filter(
-            item => {
-
-                const cabinetMatch =
-                    cabinetFilter === "all"
-                    ||
-                    item.cabinet ===
-                        cabinetFilter;
-
-
-                const dateMatch =
-                    item.date ===
-                    dateFilter;
-
-
-                return (
-                    cabinetMatch &&
-                    dateMatch
-                );
-
-            }
-        );
-
-
-    tbody.innerHTML = "";
-
-
-    if (
-        filtered.length === 0
-    ) {
-
-        tbody.innerHTML = `
-
-            <tr>
-
-                <td
-                    colspan="7"
-                    class="empty"
-                >
-                    Không có hoạt động nào
-                </td>
-
-            </tr>
-
-        `;
-
-
-        document.getElementById(
-            "historyDescription"
-        ).textContent =
-            `Không có hoạt động trong ngày ${formatDateFromInput(dateFilter)}.`;
-
-
-        return;
-
-    }
-
-
-    document.getElementById(
-        "historyDescription"
-    ).textContent =
-        `${filtered.length} hoạt động trong ngày ${formatDateFromInput(dateFilter)}.`;
-
-
-    filtered.forEach(
-        item => {
-
-            const row =
-                document.createElement(
-                    "tr"
-                );
-
-
-            row.innerHTML = `
-
-                <td>
-                    ${escapeHTML(
-                        item.time
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        item.cabinet
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        item.action
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        item.result
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        item.source
-                    )}
-                </td>
-
-                <td>
-                    ${escapeHTML(
-                        item.detail
-                    )}
-                </td>
-
-                <td>
-                    <button
-                        class="table-btn delete-table-btn"
-                        data-history-action="delete"
-                        data-history-id="${escapeHTML(
-                            item.firestoreId || ""
-                        )}"
-                    >
-                        Xóa
-                    </button>
-                </td>
-
-            `;
-
-
-            tbody.appendChild(
-                row
-            );
-
-        }
-    );
-
-}
-
-
-/* =====================================================
-   HISTORY BUTTON
-===================================================== */
-
-document.getElementById(
-    "historyButton"
-)?.addEventListener(
-    "click",
-    renderHistory
-);
-
-
-function updateExportPeriodInputs() {
-
-    const period =
-        document.getElementById("exportHistoryPeriod")?.value;
-
-    document.getElementById("exportHistoryDate").hidden =
-        period !== "day";
-    document.getElementById("exportHistoryMonth").hidden =
-        period !== "month";
-    document.getElementById("exportHistoryYear").hidden =
-        period !== "year";
-
-}
-
-
-document.getElementById(
-    "exportHistoryPeriod"
-)?.addEventListener(
-    "change",
-    updateExportPeriodInputs
-);
-
-
-function getExportDateRange() {
-
-    const period =
-        document.getElementById("exportHistoryPeriod").value;
-
-    if (period === "day") {
-        const date = document.getElementById("exportHistoryDate").value;
-        return date ? { startDate: date, endDate: date, label: date } : null;
-    }
-
-    if (period === "month") {
-        const month = document.getElementById("exportHistoryMonth").value;
-
-        if (!/^\d{4}-\d{2}$/.test(month)) {
-            return null;
-        }
-
-        const [year, monthNumber] = month.split("-").map(Number);
-        const lastDay = new Date(year, monthNumber, 0).getDate();
-
-        return {
-            startDate: `${month}-01`,
-            endDate: `${month}-${String(lastDay).padStart(2, "0")}`,
-            label: month
-        };
-    }
-
-    const year = document.getElementById("exportHistoryYear").value;
-
-    if (!/^\d{4}$/.test(year)) {
-        return null;
-    }
-
-    return {
-        startDate: `${year}-01-01`,
-        endDate: `${year}-12-31`,
-        label: year
-    };
-
-}
-
-
-document.getElementById(
-    "exportHistoryBtn"
-)?.addEventListener(
-    "click",
-    () => {
-
-        if (!window.XLSX) {
-            showToast("Không tải được thư viện xuất Excel", "error");
-            return;
-        }
-
-        const dateRange = getExportDateRange();
-
-        if (!dateRange) {
-            showToast("Vui lòng chọn ngày, tháng hoặc năm hợp lệ", "error");
-            return;
-        }
-
-        const cabinetFilter =
-            document.getElementById("historyCabinet")?.value || "all";
-
-        const exportItems = historyData
-            .filter(item => {
-                const inDateRange =
-                    item.date >= dateRange.startDate &&
-                    item.date <= dateRange.endDate;
-                const matchesCabinet =
-                    cabinetFilter === "all" || item.cabinet === cabinetFilter;
-
-                return inDateRange && matchesCabinet;
-            })
-            .map(item => ({
-                Ngày: item.date || "",
-                Giờ: item.time || "",
-                Cabinet: item.cabinet || "",
-                Thao_tác: item.action || "",
-                Kết_quả: item.result || "",
-                Nguồn: item.source || "",
-                Chi_tiết: item.detail || ""
-            }));
-
-        if (exportItems.length === 0) {
-            showToast("Không có lịch sử trong khoảng thời gian đã chọn", "error");
-            return;
-        }
-
-        const worksheet = window.XLSX.utils.json_to_sheet(exportItems);
-        const workbook = window.XLSX.utils.book_new();
-        window.XLSX.utils.book_append_sheet(workbook, worksheet, "Lich su tu");
-
-        const safeCabinetName =
-            cabinetFilter === "all" ? "tat-ca-tu" : cabinetFilter.toLowerCase().replace(/\s+/g, "-");
-        const filename = `lich-su-${safeCabinetName}-${dateRange.label}.xlsx`;
-
-        window.XLSX.writeFile(workbook, filename);
-        showToast(`Đã xuất ${exportItems.length} dòng lịch sử`);
-
-    }
-);
-
-updateExportPeriodInputs();
-
-
-document.getElementById(
-    "historyTableBody"
-)?.addEventListener(
-    "click",
-    event => {
-
-        const button =
-            event.target.closest("button[data-history-action]");
-
-
-        if (!button) {
-            return;
-        }
-
-
-        selectedHistoryId =
-            button.dataset.historyId;
-
-        requireAdmin("deleteHistory");
-
-    }
-);
-
-
-/* =====================================================
-   LOAD REGISTERED CABINETS
-===================================================== */
-
-async function loadRegisteredCabinets() {
-
-    try {
-
-        const snapshot =
-            await getDocs(
-                registeredCabinetsCollection
-            );
-
-        registeredCards = snapshot.docs.map(
-            documentSnapshot => ({
-                firestoreId: documentSnapshot.id,
-                ...documentSnapshot.data()
-            })
-        );
-
-        syncCabinetAvailability();
-        renderCards();
-
-    } catch (error) {
-
-        showFirestoreError("Đọc danh sách Cabinet", error);
-
-    }
-
-}
-
-
-loadRegisteredCabinets();
-
-
-/* =====================================================
-   LOGOUT
-===================================================== */
-
-document.getElementById(
-    "logoutBtn"
-)?.addEventListener(
-    "click",
-    function () {
-
-        const confirmed =
-            confirm(
-                "Bạn có muốn đăng xuất không?"
-            );
-
-
-        if (!confirmed) {
-            return;
-        }
-
-
-        localStorage.removeItem(
-            "adminLoggedIn"
-        );
-
-
-        sessionStorage.removeItem(
-            "adminLoggedIn"
-        );
-
-
-        localStorage.removeItem(
-            "adminEmail"
-        );
-
-        localStorage.removeItem(
-            "adminDocumentId"
-        );
-
-
-        window.location.replace(
-            "login.html"
-        );
-
-    }
-);
-
-
-/* =====================================================
-   ESC
-===================================================== */
-
-document.addEventListener(
-    "keydown",
-    event => {
-
-        if (
-            event.key === "Escape"
-        ) {
-
-            closeAllModals();
-
-        }
-
-    }
-);
-
-
-/* =====================================================
-   INITIAL
-===================================================== */
-
-renderCards();
-
-renderHistory();
-
-loadHistory();
-
-connectToHiveMQ();
