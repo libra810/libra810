@@ -21,7 +21,8 @@ const QR_KEY_HEX = "000102030405060708090A0B0C0D0E0F";
 
 const MQTT_CONFIG = {
     host: "1a85a5ce64c04c998b01fe92b1f946f6.s1.eu.hivemq.cloud",
-    port: 8884,
+    //host: "e612039b.ala.asia-southeast1.emqxsl.com",
+    port: 8084,
     path: "/mqtt",
     topic: "esp32/lock",
     statusTopic: "esp32/status",
@@ -3087,6 +3088,12 @@ function renderHistory() {
         historyData.filter(
             item => {
 
+                const actionMatch =
+                    item.action === "OPEN"
+                    ||
+                    item.action === "CLOSE";
+
+
                 const cabinetMatch =
                     cabinetFilter === "all"
                     ||
@@ -3100,6 +3107,7 @@ function renderHistory() {
 
 
                 return (
+                    actionMatch &&
                     cabinetMatch &&
                     dateMatch
                 );
@@ -3325,8 +3333,10 @@ document.getElementById(
                     item.date <= dateRange.endDate;
                 const matchesCabinet =
                     cabinetFilter === "all" || item.cabinet === cabinetFilter;
+                const isOpenCloseAction =
+                    item.action === "OPEN" || item.action === "CLOSE";
 
-                return inDateRange && matchesCabinet;
+                return inDateRange && matchesCabinet && isOpenCloseAction;
             })
             .map(item => ({
                 Ngày: item.date || "",
