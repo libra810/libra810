@@ -35,6 +35,7 @@ const MQTT_CONFIG = {
 };
 
 let mqttClient = null;
+const pendingEncryptionRequests = new Map();
 
 /* =====================================================
    SMART CABINET
@@ -1529,13 +1530,11 @@ async function finishRegister() {
     );
 
 
-    // Chỉ sinh qrId ngẫu nhiên + thời điểm cấp; ciphertext do FPGA tạo (gửi qua ESP32)
+    // Sinh payload QR gốc 16 byte; ciphertext do FPGA tạo sau khi bấm nút mã hóa.
     const rnd = crypto.getRandomValues(new Uint8Array(8));
-    const qr = {
-        qrId: Array.from(rnd, x => x.toString(16).padStart(2, "0")).join("").toUpperCase(),
-        issued: Math.floor(Date.now() / 1000),
-        cipherHex: ""
-    };
+    const qrId = Array.from(rnd, x => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const issued = Math.floor(Date.now() / 1000);
+    const qr = window.GIFT128.makeQrPlainPayload(qrId, issued);
     const pinSalt = newSaltHex();
     const pinHash = await hashPin(userPin, pinSalt);
 
@@ -1565,7 +1564,7 @@ async function finishRegister() {
             formatDate(expiration),
 
         personalData:
-            qr.cipherHex,
+            qr.plainHex,
 
         ciphertext:
             "",
@@ -1608,7 +1607,6 @@ async function finishRegister() {
 
         card.firestoreId = uid;
         registeredCards.push(card);
-        requestEncryption(card);   // tự gửi yêu cầu mã hóa lên ESP32/FPGA (nếu MQTT đã kết nối)
 
     } catch (error) {
 
@@ -1633,9 +1631,7 @@ async function finishRegister() {
     renderHistory();
 
 
-    showToast(
-        "Đăng ký Cabinet thành công"
-    );
+    showToast("Đăng ký Cabinet thành công");
 
 }
 
@@ -1815,7 +1811,7 @@ function renderCards() {
                         data-action="send"
                         data-index="${index}"
                     >
-                        Sent
+                        encuption
                     </button>
                     </div>
 
@@ -1955,18 +1951,28 @@ function requestEncryption(card, sendButton) {
         return false;
     }
 
-    if (!mqttClient || !mqttClient.connected) {
-        showToast("HiveMQ chưa kết nối. Bấm Sent để thử lại sau.", "error");
+    if (!/^[0-9a-fA-F]{32}$/.test(card.personalData || "")) {
+        showToast("Mã QR gốc phải có đúng 32 ký tự hex.", "error");
         return false;
     }
 
-    // Gửi bản rõ (qrId + issued) cho ESP32; ESP32 ghép gói 16 byte + CRC32 rồi nhờ FPGA mã hóa
+    if (!mqttClient || !mqttClient.connected) {
+        pendingEncryptionRequests.set(card.firestoreId, card);
+        if (sendButton) {
+            showToast("HiveMQ chưa kết nối. Yêu cầu mã hóa sẽ tự gửi khi kết nối.");
+        }
+        return true;
+    }
+
+    // Gửi cả payload QR gốc để ESP32 chuyển tiếp sang FPGA mã hóa.
     const message = JSON.stringify({
         id: card.firestoreId,
         qrId: card.qrId,
-        issued: card.qrIssued
+        issued: card.qrIssued,
+        personalData: card.personalData
     });
 
+    pendingEncryptionRequests.delete(card.firestoreId);
     if (sendButton) sendButton.disabled = true;
 
     mqttClient.publish(
@@ -1976,14 +1982,21 @@ function requestEncryption(card, sendButton) {
         publishError => {
             if (sendButton) sendButton.disabled = false;
             if (publishError) {
+                pendingEncryptionRequests.set(card.firestoreId, card);
                 console.error("Không thể gửi MQTT:", publishError);
-                showToast("Gửi MQTT thất bại. Vui lòng thử lại.", "error");
+                showToast("Gửi MQTT thất bại. Yêu cầu sẽ được gửi lại khi kết nối.");
                 return;
             }
             showToast("Đã gửi yêu cầu mã hóa, đang chờ FPGA trả ciphertext...");
         }
     );
     return true;
+}
+
+function flushPendingEncryptionRequests() {
+    for (const card of pendingEncryptionRequests.values()) {
+        requestEncryption(card);
+    }
 }
 
 function sendCardData(index, sendButton) {
@@ -2720,6 +2733,7 @@ function connectToHiveMQ() {
             }
 
             console.log("Da ket noi HiveMQ va nhan du lieu tu:", topics);
+            flushPendingEncryptionRequests();
         });
     });
 
@@ -2793,15 +2807,15 @@ async function saveIncomingCiphertext(message) {
     const uid = typeof response.id === "string" ? response.id.trim() : "";
     const ciphertext = typeof response.c === "string" ? response.c.trim() : "";
 
-    if (!uid || !ciphertext) {
-        console.error("MQTT enc/result cần có id và c.");
+    if (!uid || !/^[0-9a-fA-F]{32}$/.test(ciphertext)) {
+        console.error("MQTT enc/result cần có id và ciphertext gồm 32 ký tự hex.");
         return;
     }
 
     try {
         await updateDoc(
             doc(db, "registeredCabinets", uid),
-            { ciphertext, personalData: ciphertext }
+            { ciphertext }
         );
 
         const card = registeredCards.find(
@@ -2810,7 +2824,6 @@ async function saveIncomingCiphertext(message) {
 
         if (card) {
             card.ciphertext = ciphertext;
-            card.personalData = ciphertext;
             renderCards();
         }
 

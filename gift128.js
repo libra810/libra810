@@ -110,15 +110,25 @@
     return Array.prototype.slice.call(a);
   }
 
-  // Tao noi dung QR: tra ve { qrId, issued, cipherHex }. qrIdHex (16 hex) tuy chon.
-  function makeQrPayload(keyHex, qrIdHex, issued) {
+  // Tao ban ro 16 byte cua QR: qrId + issued + CRC32.
+  function makeQrPlainPayload(qrIdHex, issued) {
     var id = qrIdHex ? hexToBytes(qrIdHex) : randomBytes(8);
     if (id.length !== 8) throw new Error("qrId phai la 16 ky tu hex");
     issued = issued >>> 0 || Math.floor(Date.now() / 1000);
     var body = id.concat([(issued >>> 24) & 255, (issued >>> 16) & 255, (issued >>> 8) & 255, issued & 255]);
     var c = crc32(body);
     var plain = body.concat([(c >>> 24) & 255, (c >>> 16) & 255, (c >>> 8) & 255, c & 255]);
-    return { qrId: bytesToHex(id), issued: issued, cipherHex: encryptHex(bytesToHex(plain), keyHex) };
+    return { qrId: bytesToHex(id), issued: issued, plainHex: bytesToHex(plain) };
+  }
+
+  // Tao noi dung QR ma hoa: tra ve { qrId, issued, cipherHex }.
+  function makeQrPayload(keyHex, qrIdHex, issued) {
+    var payload = makeQrPlainPayload(qrIdHex, issued);
+    return {
+      qrId: payload.qrId,
+      issued: payload.issued,
+      cipherHex: encryptHex(payload.plainHex, keyHex)
+    };
   }
 
   // Giai ma + kiem tra CRC (cung viec ESP32 se lam sau khi FPGA tra plaintext)
@@ -138,7 +148,8 @@
 
   var api = {
     encryptHex: encryptHex, decryptHex: decryptHex,
-    makeQrPayload: makeQrPayload, parsePayload: parsePayload, openQrPayload: openQrPayload
+    makeQrPayload: makeQrPayload, makeQrPlainPayload: makeQrPlainPayload,
+    parsePayload: parsePayload, openQrPayload: openQrPayload
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.GIFT128 = api;

@@ -33,15 +33,12 @@ async function loadUserQr() {
         }
 
         const user = userSnapshot.data();
-        const raw = user.ciphertext || user.personalData || "";
-        if (!raw) {
-            userInfo.textContent = `${user.owner || ""}`;
-            qrError.textContent =
-                "Mã QR chưa được mã hóa bởi FPGA. Vui lòng nhờ admin bấm Sent ở dòng của bạn, rồi tải lại trang.";
-            return;
+        if (!user.personalData) {
+            throw new Error("PersonalData is missing");
         }
 
-        const personalData = raw.replace(/^PD-/, "");
+        const personalData =
+            user.personalData.replace(/^PD-/, "");
 
         userInfo.textContent = `${user.owner}`;
         if (personalDataElement) {
