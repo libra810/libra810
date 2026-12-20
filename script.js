@@ -20,9 +20,9 @@ import {
 // Web KHÔNG còn giữ khóa GIFT-128: việc mã hóa/giải mã do FPGA (qua ESP32) đảm nhiệm.
 
 const MQTT_CONFIG = {
-    host: "1a85a5ce64c04c998b01fe92b1f946f6.s1.eu.hivemq.cloud",
-    //host: "e612039b.ala.asia-southeast1.emqxsl.com",
-    port: 8884,
+    //host: "1a85a5ce64c04c998b01fe92b1f946f6.s1.eu.hivemq.cloud",
+    host: "e612039b.ala.asia-southeast1.emqxsl.com",
+    port: 8084,
     path: "/mqtt",
     topic: "esp32/lock",
     statusTopic: "esp32/status",
@@ -1925,7 +1925,7 @@ function renderCards() {
                         data-action="send"
                         data-index="${index}"
                     >
-                        encuption
+                        encryption
                     </button>
                     </div>
 
