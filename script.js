@@ -48,6 +48,7 @@ const pendingEncryptionRequests = new Map();
 ===================================================== */
 
 let registeredCards = [];
+const revealedCabinetIds = new Set();
 
 let historyData = [];
 
@@ -69,6 +70,31 @@ const registeredCabinetsCollection =
 
 const historyCollection =
     collection(db, "history");
+
+function getLocalUserPinKey(cabinetId) {
+    return `cabinetUserPin:${cabinetId}`;
+}
+
+function readLocalUserPin(cabinetId) {
+    try {
+        return localStorage.getItem(getLocalUserPinKey(cabinetId)) || "";
+    } catch (error) {
+        console.error("Không thể đọc PIN người dùng trên trình duyệt:", error);
+        showToast("Không thể đọc PIN người dùng đã lưu trên trình duyệt.", "error");
+        return "";
+    }
+}
+
+function saveLocalUserPin(cabinetId, pin) {
+    try {
+        localStorage.setItem(getLocalUserPinKey(cabinetId), pin);
+        return true;
+    } catch (error) {
+        console.error("Không thể lưu PIN người dùng trên trình duyệt:", error);
+        showToast("Không thể lưu PIN người dùng trên trình duyệt này.", "error");
+        return false;
+    }
+}
 
 /* =====================================================
    ADMIN LOGIN CHECK
@@ -482,6 +508,28 @@ function iscancuoccongdanRegistered(cancuoccongdan) {
 
 }
 
+function isValidCccd(cccd) {
+
+    return /^\d{12}$/.test(String(cccd || "").trim());
+
+}
+
+["cancuoccongdanInput", "editcancuoccongdan"].forEach(
+    id => {
+        const input = document.getElementById(id);
+
+        input?.addEventListener(
+            "input",
+            function () {
+                input.value =
+                    input.value
+                        .replace(/\D/g, "")
+                        .slice(0, 12);
+            }
+        );
+    }
+);
+
 function syncCabinetAvailability() {
 
     const cabinetSelect =
@@ -825,6 +873,8 @@ function openEditModalForSelectedCard() {
         card.cancuoccongdan || "";
     document.getElementById("editPhone").value =
         card.phone || "";
+    document.getElementById("editUserPin").value =
+        card.userPin || "";
     document.getElementById("editPersonalData").value =
         card.personalData || "";
 
@@ -1224,6 +1274,15 @@ async function executeAdminAction() {
 
             break;
 
+        case "revealSensitive": {
+            const card = registeredCards[selectedCardIndex];
+            if (card) {
+                revealedCabinetIds.add(getCabinetId(card));
+                renderCards();
+            }
+            break;
+        }
+
         case "renew":
 
             await finishRenew();
@@ -1416,6 +1475,16 @@ document.getElementById(
 
         }
 
+        if (!isValidCccd(cancuoccongdan)) {
+
+            alert(
+                "CCCD phải gồm đúng 12 chữ số."
+            );
+
+            return;
+
+        }
+
         if (iscancuoccongdanRegistered(cancuoccongdan)) {
 
             showToast(
@@ -1486,6 +1555,14 @@ async function finishRegister() {
             "cancuoccongdanInput"
         ).value.trim();
 
+    if (!isValidCccd(cancuoccongdan)) {
+        showToast(
+            "CCCD phải gồm đúng 12 chữ số.",
+            "error"
+        );
+        return;
+    }
+
     const phone =
         document.getElementById(
             "phoneInput"
@@ -1551,6 +1628,7 @@ async function finishRegister() {
         phone,
 
         uid,
+        userPin,
 
         pinSalt,
         pinHash,
@@ -1577,6 +1655,7 @@ async function finishRegister() {
 
     };
 
+    let localPinSaved = false;
 
     try {
 
@@ -1606,6 +1685,7 @@ async function finishRegister() {
         );
 
         card.firestoreId = uid;
+        localPinSaved = saveLocalUserPin(uid, userPin);
         registeredCards.push(card);
 
     } catch (error) {
@@ -1631,7 +1711,12 @@ async function finishRegister() {
     renderHistory();
 
 
-    showToast("Đăng ký Cabinet thành công");
+    showToast(
+        localPinSaved
+            ? "Đăng ký Cabinet thành công"
+            : "Đăng ký thành công, nhưng không thể lưu PIN trên trình duyệt này",
+        localPinSaved ? "success" : "error"
+    );
 
 }
 
@@ -1647,6 +1732,10 @@ function getCabinetSortNumber(cabinetName) {
 
     return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
 
+}
+
+function getCabinetId(card) {
+    return String(card.firestoreId || card.uid || card.id);
 }
 
 
@@ -1701,12 +1790,29 @@ function renderCards() {
     sortedCards.forEach(
         card => {
             const index = registeredCards.indexOf(card);
+            const isSensitiveInfoRevealed =
+                revealedCabinetIds.has(getCabinetId(card));
 
-            const maskedCccd = "---";
-            const maskedPhone = "---";
-            const maskedUid = "---";
-            const maskedPin = "---";
-            const maskedPersonalData = "---";
+            const displayedCccd =
+                isSensitiveInfoRevealed
+                    ? card.cancuoccongdan || "---"
+                    : "---";
+            const displayedPhone =
+                isSensitiveInfoRevealed
+                    ? card.phone || "---"
+                    : "---";
+            const displayedUid =
+                isSensitiveInfoRevealed
+                    ? card.uid || card.firestoreId || "---"
+                    : "---";
+            const displayedPin =
+                isSensitiveInfoRevealed
+                    ? card.userPin || card.pin || "---"
+                    : "---";
+            const displayedPersonalData =
+                isSensitiveInfoRevealed
+                    ? card.personalData || "---"
+                    : "---";
 
             const row =
                 document.createElement(
@@ -1724,7 +1830,7 @@ function renderCards() {
 
                 <td>
                     ${escapeHTML(
-                        maskedCccd
+                        displayedCccd
                     )}
                 </td>
 
@@ -1736,19 +1842,19 @@ function renderCards() {
 
                 <td>
                     ${escapeHTML(
-                        maskedPhone
+                        displayedPhone
                     )}
                 </td>
 
                 <td>
                     ${escapeHTML(
-                        maskedUid
+                        displayedUid
                     )}
                 </td>
 
                 <td>
                     ${escapeHTML(
-                        maskedPin
+                        displayedPin
                     )}
                 </td>
 
@@ -1762,7 +1868,7 @@ function renderCards() {
 
                 <td>
                     ${escapeHTML(
-                        maskedPersonalData
+                        displayedPersonalData
                     )}
                 </td>
 
@@ -1774,6 +1880,14 @@ function renderCards() {
                         data-index="${index}"
                     >
                         Edit
+                    </button>
+
+                    <button
+                        class="table-btn view-btn"
+                        data-action="toggle-sensitive"
+                        data-index="${index}"
+                    >
+                        ${isSensitiveInfoRevealed ? "Ẩn" : "Hiện"}
                     </button>
 
 
@@ -1907,6 +2021,22 @@ document.getElementById(
             case "view":
                 requireAdmin("viewCard", index);
                 break;
+
+            case "toggle-sensitive": {
+                const card = registeredCards[index];
+                if (!card) {
+                    return;
+                }
+
+                const cabinetId = getCabinetId(card);
+                if (revealedCabinetIds.has(cabinetId)) {
+                    revealedCabinetIds.delete(cabinetId);
+                    renderCards();
+                } else {
+                    requireAdmin("revealSensitive", index);
+                }
+                break;
+            }
 
             case "send":
                 sendCardData(index, button);
@@ -2071,6 +2201,16 @@ document.getElementById(
 
         }
 
+        if (!isValidCccd(cancuoccongdan)) {
+
+            alert(
+                "CCCD phải gồm đúng 12 chữ số."
+            );
+
+            return;
+
+        }
+
 
         closeModal(
             editModal
@@ -2108,6 +2248,15 @@ async function finishEdit() {
         document.getElementById(
             "editcancuoccongdan"
         ).value.trim();
+
+    if (!isValidCccd(cancuoccongdan)) {
+        showToast(
+            "CCCD phải gồm đúng 12 chữ số.",
+            "error"
+        );
+        return;
+    }
+
     const phone =
         document.getElementById(
             "editPhone"
@@ -2482,6 +2631,15 @@ async function finishUpdatePin() {
     card.pinSalt = pinSalt;
     card.pinHash = pinHash;
     card.pinIter = PIN_ITERATIONS;
+    card.userPin = pin;
+    const localPinSaved = saveLocalUserPin(card.firestoreId, pin);
+
+    const editUserPinInput =
+        document.getElementById("editUserPin");
+    if (editUserPinInput) {
+        editUserPinInput.value = pin;
+    }
+
     delete card.pin;
 
 
@@ -2500,7 +2658,10 @@ async function finishUpdatePin() {
 
 
     showToast(
-        "Cập nhật PIN thành công"
+        localPinSaved
+            ? "Cập nhật PIN thành công"
+            : "Đã đổi PIN xác thực, nhưng không thể lưu PIN hiển thị trên trình duyệt",
+        localPinSaved ? "success" : "error"
     );
 
 }
@@ -3413,6 +3574,7 @@ async function loadRegisteredCabinets() {
                 return {
                     firestoreId: documentSnapshot.id,
                     ...data,
+                    userPin: readLocalUserPin(documentSnapshot.id),
                     ciphertext: data.ciphertext ?? ""
                 };
             }
