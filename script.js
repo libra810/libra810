@@ -3574,7 +3574,11 @@ async function loadRegisteredCabinets() {
                 return {
                     firestoreId: documentSnapshot.id,
                     ...data,
-                    userPin: readLocalUserPin(documentSnapshot.id),
+                    userPin:
+                        readLocalUserPin(documentSnapshot.id) ||
+                        data.userPin ||
+                        data.pin ||
+                        "",
                     ciphertext: data.ciphertext ?? ""
                 };
             }
