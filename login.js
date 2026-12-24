@@ -1,5 +1,4 @@
 import { db } from "./firebase-config.js";
-import { hashPin } from "./pinhash.js";
 import {
     collection,
     getDocs,
@@ -108,13 +107,9 @@ async function loginUser() {
             const data = candidate.data();
             let matched = false;
 
-            if (data.pinHash && data.pinSalt) {
-                const hash = await hashPin(pin, data.pinSalt, data.pinIter || 10000);
-                matched = hash === data.pinHash;
-            } else if (data.pin) {
-                // Tai khoan cu chua bam PIN
-                matched = data.pin === pin;
-            }
+            matched =
+                data.pin === pin ||
+                data.userPin === pin;
 
             if (matched) {
                 user = candidate;

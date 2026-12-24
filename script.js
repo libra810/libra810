@@ -1,5 +1,4 @@
 import { db } from "./firebase-config.js";
-import { hashPin, newSaltHex, PIN_ITERATIONS } from "./pinhash.js";
 import {
     collection,
     deleteField,
@@ -70,6 +69,9 @@ const registeredCabinetsCollection =
 
 const historyCollection =
     collection(db, "history");
+
+const registrationHistoryCollection =
+    collection(db, "registrationHistory");
 
 function getLocalUserPinKey(cabinetId) {
     return `cabinetUserPin:${cabinetId}`;
@@ -1612,10 +1614,6 @@ async function finishRegister() {
     const qrId = Array.from(rnd, x => x.toString(16).padStart(2, "0")).join("").toUpperCase();
     const issued = Math.floor(Date.now() / 1000);
     const qr = window.GIFT128.makeQrPlainPayload(qrId, issued);
-    const pinSalt = newSaltHex();
-    const pinHash = await hashPin(userPin, pinSalt);
-
-
     const card = {
 
         id:
@@ -1629,11 +1627,7 @@ async function finishRegister() {
 
         uid,
         userPin,
-
-        pinSalt,
-        pinHash,
-        pinIter:
-            PIN_ITERATIONS,
+        pin: userPin,
 
         signupDate:
             formatDate(now),
@@ -1666,14 +1660,21 @@ async function finishRegister() {
             cancuoccongdan,
             personalData: card.personalData,
             phone,
-            pinSalt: card.pinSalt,
-            pinHash: card.pinHash,
-            pinIter: card.pinIter,
+            pin: card.pin,
             qrId: card.qrId,
             qrIssued: card.qrIssued,
             signupDate: card.signupDate,
             ciphertext: ""
         };
+
+        await setDoc(
+            doc(registrationHistoryCollection, uid),
+            {
+                ...firestoreData,
+                registrationDocumentId: uid,
+                status: "active"
+            }
+        );
 
         await setDoc(
             doc(
@@ -2606,18 +2607,16 @@ async function finishUpdatePin() {
             "newPinInput"
         ).value.trim();
 
-    const pinSalt = newSaltHex();
-    const pinHash = await hashPin(pin, pinSalt);
-
     try {
 
         await updateDoc(
             doc(db, "registeredCabinets", card.firestoreId),
             {
-                pinSalt,
-                pinHash,
-                pinIter: PIN_ITERATIONS,
-                pin: deleteField()
+                pin,
+                pinSalt: deleteField(),
+                pinHash: deleteField(),
+                pinIter: deleteField(),
+                userPin: deleteField()
             }
         );
 
@@ -2628,9 +2627,7 @@ async function finishUpdatePin() {
 
     }
 
-    card.pinSalt = pinSalt;
-    card.pinHash = pinHash;
-    card.pinIter = PIN_ITERATIONS;
+    card.pin = pin;
     card.userPin = pin;
     const localPinSaved = saveLocalUserPin(card.firestoreId, pin);
 
@@ -2639,8 +2636,6 @@ async function finishUpdatePin() {
     if (editUserPinInput) {
         editUserPinInput.value = pin;
     }
-
-    delete card.pin;
 
 
     addHistory(
@@ -2741,10 +2736,30 @@ async function finishDelete() {
 
 
     try {
+        const activeReference =
+            doc(db, "registeredCabinets", card.firestoreId);
+        const activeSnapshot =
+            await getDoc(activeReference);
+        const archivedData =
+            activeSnapshot.exists()
+                ? activeSnapshot.data()
+                : card;
+        const archivedReference =
+            doc(registrationHistoryCollection, card.firestoreId);
 
-        await deleteDoc(
-            doc(db, "registeredCabinets", card.firestoreId)
+        await setDoc(
+            archivedReference,
+            {
+                ...archivedData,
+                originalDocumentId: card.firestoreId,
+                deletedAt: new Date().toISOString(),
+                deletedBy: "ADMIN",
+                status: "deleted"
+            },
+            { merge: true }
         );
+
+        await deleteDoc(activeReference);
 
     } catch (error) {
 
